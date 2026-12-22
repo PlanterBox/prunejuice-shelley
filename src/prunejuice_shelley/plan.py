@@ -1,0 +1,376 @@
+"""Plan and write: compare what the team's profiles want with what a VM has, decide per profile, apply.
+
+The plan reads only (GET profiles, tools, the Default template, and the dry-run check). A write re-reads
+right before each save, refuses if anything changed since the plan, saves a COMPLETE body (the live object
+with the shell overlaid; Shelley's PUT is a full replace), reads back to verify, and only then records the
+ledger entry. Ownership is core's `decide()` over the managed hash.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from prunejuice.errors import PrjError
+
+from . import core, shell, state
+from .api import ApiError, Client
+
+# What an item says. Refusals are action "REFUSE" with the reason; "invalid" is a profile that cannot be
+# published at all (a bad shell, a template Shelley would refuse).
+CREATE, OK, UPDATE, ADOPT = "create", "ok", "update", "adopt"
+MISSING, ORPHAN, DELETE, FORGET = "missing", "orphan", "delete", "forget"
+REFUSE, INVALID, ERROR = "REFUSE", "invalid", "error"
+BASE_CHANGED = "base changed"
+CHANGED = "changed-since-plan"
+MODIFIED, UNOWNED, RENAMED = "modified-target", "unowned-target", "renamed-target"
+
+
+@dataclass
+class Options:
+    write: bool = False
+    adopt: bool = False
+    force: bool = False
+    prune: bool = False
+
+
+@dataclass
+class Prepared:
+    """A profile of the team, readied once for every VM: bound shell, instructions, source digest."""
+
+    profile: str
+    name: str = ""
+    fields: dict = field(default_factory=dict)  # the bound shell, minus system_prompt and name
+    custom: tuple[str, str] | None = None  # bound text before and after `{prj:instructions}`
+    instructions: str = ""
+    src: str = ""
+    problems: list[str] = field(default_factory=list)
+    overrides: set[str] = field(default_factory=set)  # tool names the shell mentions
+
+
+@dataclass
+class Item:
+    vm: str
+    profile: str
+    name: str
+    action: str
+    reason: str = ""
+    detail: str = ""
+    bytes: int = 0
+    # internals, never printed
+    desired: dict | None = field(default=None, repr=False)  # the fields prj sets (incl. name, system_prompt)
+    desired_hash: str = field(default="", repr=False)
+    src: str = field(default="", repr=False)
+    observed_full: str | None = field(default=None, repr=False)  # canonical writable fields at plan time
+    entry: object = field(default=None, repr=False)
+
+    def label(self) -> str:
+        if self.action == REFUSE:
+            return f"{REFUSE} {self.reason}"
+        return f"{self.action} ({self.reason})" if self.reason else self.action
+
+    def public(self) -> dict:
+        out = {"profile": self.profile, "name": self.name, "action": self.action}
+        if self.reason:
+            out["reason"] = self.reason
+        if self.detail:
+            out["detail"] = self.detail
+        if self.bytes:
+            out["bytes"] = self.bytes
+        return out
+
+
+@dataclass
+class VmReport:
+    vm: str
+    items: list[Item] = field(default_factory=list)
+    error: str = ""
+
+
+# --- preparing the team's profiles (independent of the VM) --------------------------------------------
+
+
+def _bind_value(view, value):
+    if isinstance(value, str):
+        return view.bind(value)
+    if isinstance(value, list):
+        return [_bind_value(view, v) for v in value]
+    if isinstance(value, dict):
+        return {k: _bind_value(view, v) for k, v in value.items()}
+    return value
+
+
+def prepare(view) -> Prepared:
+    """Ready one core `ProfileView`: parse and check its shell, bind every string value."""
+    out = Prepared(profile=view.name, name=view.name)
+    if not view.ok:
+        out.problems = [view.problem]
+        return out
+    parsed, bad = shell.parse(view.shell)
+    bad = bad or (shell.problems(parsed) if parsed is not None else [])
+    if bad:
+        out.problems = [f"profile-native: {b}" for b in bad]
+        return out
+    out.name = parsed.get("name", view.name)
+    if out.name in shell.BUILTIN_NAMES:
+        out.problems = [f"{out.name} is a built-in Shelley profile; prj never touches built-ins"]
+        return out
+    try:
+        out.fields = _bind_value(
+            view, {k: v for k, v in parsed.items() if k not in ("system_prompt", "name")}
+        )
+        if (custom := parsed.get("system_prompt")) is not None:
+            before, _, after = custom.partition(shell.SLOT)
+            out.custom = (shell.bind_go(view.bind, before), shell.bind_go(view.bind, after))
+    except PrjError as exc:  # core's words: a code and a message that never carry a value
+        out.problems = [f"{exc.code}: {exc.message}"]
+        return out
+    out.instructions = view.instructions
+    out.src = view.source_digest
+    out.overrides = set(out.fields.get("tool_overrides", {}))
+    return out
+
+
+# --- planning one VM ----------------------------------------------------------------------------------
+
+
+def _writable_hash(live: dict) -> str:
+    return shell.sha256(shell.canonical({k: live.get(k) for k in shell.WRITABLE}))
+
+
+def _keys(prepared: Prepared) -> set[str]:
+    return set(prepared.fields) | {"name", "system_prompt"}
+
+
+def _invalid(vm: str, p: Prepared, why: str) -> Item:
+    return Item(vm, p.profile, p.name, INVALID, why[:300])
+
+
+def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Options) -> VmReport:
+    report = VmReport(vm)
+    live = client.profiles()
+    by_name = {p["name"]: p for p in live}
+    tools = set(client.tools())
+    state.save_tools(vm, sorted(tools))
+    default = (
+        client.default_template() if any(p.custom is None and not p.problems for p in prepared) else None
+    )
+    base = shell.sha256(default) if default is not None else "none"
+    entries = {e.profile: e for e in core.entries(ctx, vm)}
+    markers = {n: m for n, p in by_name.items() if (m := shell.marker_of(p))}
+
+    seen_names: dict[str, str] = {}
+    desired_profiles: set[str] = set()
+    for p in prepared:
+        desired_profiles.add(p.profile)
+        if p.problems:
+            report.items.append(_invalid(vm, p, "; ".join(p.problems)))
+            continue
+        if p.name in seen_names:
+            report.items.append(_invalid(vm, p, f"{p.name} is also the Shelley name of {seen_names[p.name]}"))
+            continue
+        seen_names[p.name] = p.profile
+        if unknown := sorted(p.overrides - tools):
+            why = f"tool_overrides names a tool this Shelley lacks: {', '.join(unknown)}"
+            report.items.append(_invalid(vm, p, why))
+            continue
+        prompt = shell.compose(
+            team=ctx.team,
+            profile=p.profile,
+            instructions=p.instructions,
+            default=default,
+            base=base if p.custom is None else "none",
+            src=p.src,
+            custom=p.custom,
+        )
+        if (error := client.check_template(prompt)) is not None:
+            report.items.append(_invalid(vm, p, f"Shelley's dry run refuses the composed prompt: {error}"))
+            continue
+        desired = {**p.fields, "name": p.name, "system_prompt": prompt}
+        item = Item(
+            vm,
+            p.profile,
+            p.name,
+            "",
+            bytes=len(prompt.encode()),
+            desired=desired,
+            desired_hash=shell.managed_sha256(desired, _keys(p)),
+            src=p.src,
+        )
+        _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), base, opts)
+        report.items.append(item)
+
+    for profile, entry in sorted(entries.items()):
+        if profile not in desired_profiles:
+            report.items.append(_orphan(ctx, vm, entry, by_name, opts))
+    return report
+
+
+def _renamed_elsewhere(ctx, p: Prepared, markers: dict) -> str | None:
+    for other, m in markers.items():
+        if other != p.name and m["team"] == ctx.team and m["profile"] == p.profile:
+            return other
+    return None
+
+
+def _decide_item(
+    ctx, item: Item, p: Prepared, by_name: dict, markers: dict, entry, base: str, opts: Options
+) -> None:
+    observed = by_name.get(p.name)
+    if observed is not None and (observed.get("builtin") or observed.get("project")):
+        item.action, item.reason = (
+            INVALID,
+            f"{p.name} is a built-in or project profile; prj never touches those",
+        )
+        return
+    keys = _keys(p)
+    # An entry's hash covers the fields prj set THEN: compare the live object over those, so a shell that
+    # gained a field is an update, not a modification. Without the record, the current fields are used.
+    then = set(state.managed_fields(item.vm, ctx.team, p.profile) or keys) if entry else keys
+    observed_hash = shell.managed_sha256(observed, then) if observed is not None else None
+    item.entry = entry
+    item.observed_full = _writable_hash(observed) if observed is not None else None
+    other = _renamed_elsewhere(ctx, p, markers) if observed is None else None
+    d = core.decide(
+        item.desired_hash,
+        entry,
+        observed_hash,
+        renamed=other is not None,
+        adopt=opts.adopt,
+        force=opts.force,
+    )
+    if d.refused:
+        item.action, item.reason, item.detail = REFUSE, d.code, d.text
+        if d.code == RENAMED:
+            item.detail = f"found under the name {other!r}; rename it back, or --force to start over"
+    elif d.action == "create":
+        item.action = CREATE
+        if other is not None:
+            item.reason = f"forced; {other!r} stays"
+    elif d.action == "missing":
+        item.action, item.reason = MISSING, "recreated on write"
+    elif d.action == "adopt":
+        item.action, item.reason = ADOPT, "identical content"
+    elif d.action == "update":
+        item.action = UPDATE
+        marker = shell.marker_of(observed)
+        if entry is None or observed_hash != entry.managed_sha256:
+            item.reason = "forced takeover"
+        elif p.custom is None and marker and marker["base"] != base:
+            item.reason = BASE_CHANGED
+    elif d.action == "ok":
+        if entry is not None and entry.managed_sha256 == item.desired_hash:
+            item.action = OK
+        else:  # `--force` over content that already equals the desired one: record it
+            item.action, item.reason = ADOPT, "identical content"
+    else:  # pragma: no cover - decide never answers anything else for a desired profile
+        item.action, item.reason = INVALID, f"unexpected decision {d.action}"
+
+
+def _orphan(ctx, vm: str, entry, by_name: dict, opts: Options) -> Item:
+    observed = by_name.get(entry.name)
+    item = Item(vm, entry.profile, entry.name, ORPHAN, "nothing in the catalog wants it", entry=entry)
+    if observed is None:
+        item.action, item.reason = FORGET, "already gone from the VM; the ledger entry is dropped on --prune"
+        return item
+    item.observed_full = _writable_hash(observed)
+    fields = state.managed_fields(vm, ctx.team, entry.profile)
+    # Without the record of the fields prj set the hash cannot be re-derived: it reads as modified.
+    observed_hash = shell.managed_sha256(observed, fields) if fields is not None else "unverifiable"
+    d = core.decide(None, entry, observed_hash, prune=opts.prune, force=opts.force)
+    if d.refused:
+        item.action, item.reason, item.detail = REFUSE, d.code, d.text
+    elif d.action == "prune":
+        item.action, item.reason = DELETE, "orphan"
+    return item
+
+
+# --- writing ------------------------------------------------------------------------------------------
+
+
+def write_vm(ctx, client: Client, report: VmReport, opts: Options) -> None:
+    """Apply the items of a plan, in order. Each save is preceded by its own re-GET."""
+    for item in report.items:
+        try:
+            if item.action in (CREATE, MISSING, UPDATE, ADOPT):
+                _save(ctx, client, item)
+            elif item.action in (DELETE, FORGET) and opts.prune:
+                _prune(ctx, client, item)
+        except ApiError as exc:
+            item.action, item.reason, item.detail = ERROR, "api", str(exc)
+
+
+def _live_by_name(client: Client) -> dict[str, dict]:
+    return {p["name"]: p for p in client.profiles()}
+
+
+def _refuse(item: Item, reason: str, detail: str = "") -> None:
+    item.action, item.reason, item.detail = REFUSE, reason, detail
+
+
+def _save(ctx, client: Client, item: Item) -> None:
+    current = _live_by_name(client).get(item.name)
+    if (_writable_hash(current) if current is not None else None) != item.observed_full:
+        _refuse(item, CHANGED, "the profile changed between the plan and the write; nothing was written")
+        return
+    if item.action == ADOPT:
+        _record(ctx, item, current)
+        return
+    if current is None:
+        try:
+            client.create(shell.full_body(None, item.desired))
+        except ApiError as exc:
+            if exc.status != 409:
+                raise
+            _replan_after_conflict(client, item)
+            return
+    else:
+        client.update(item.name, shell.full_body(current, item.desired))
+    after = _live_by_name(client).get(item.name)
+    if after is None or shell.managed_sha256(after, set(item.desired)) != item.desired_hash:
+        item.action, item.reason, item.detail = (
+            ERROR,
+            "verify",
+            "the saved profile does not read back as written",
+        )
+        return
+    _record(ctx, item, after)
+    if item.action == MISSING:
+        item.action = CREATE
+
+
+def _record(ctx, item: Item, observed: dict) -> None:
+    keys = set(item.desired)
+    state.save_managed(item.vm, ctx.team, item.profile, keys)
+    core.record(
+        ctx,
+        target=item.vm,
+        profile=item.profile,
+        name=item.name,
+        managed_sha256=shell.managed_sha256(observed, keys),
+        source_digest=item.src,
+    )
+
+
+def _replan_after_conflict(client: Client, item: Item) -> None:
+    """A POST answered 409: someone created the name since the plan. Re-plan this item: it is now unowned."""
+    now = _live_by_name(client).get(item.name)
+    observed_hash = shell.managed_sha256(now, set(item.desired)) if now is not None else None
+    d = core.decide(item.desired_hash, item.entry, observed_hash)
+    _refuse(item, d.code if d.refused else UNOWNED, "created by someone else since the plan")
+
+
+def _prune(ctx, client: Client, item: Item) -> None:
+    entry = item.entry
+    observed = _live_by_name(client).get(item.name)
+    if observed is None:
+        core.forget(ctx, entry)
+        state.forget_managed(item.vm, ctx.team, item.profile)
+        item.action, item.reason = FORGET, "already gone; the ledger entry is dropped"
+        return
+    if _writable_hash(observed) != item.observed_full:
+        _refuse(item, CHANGED, "the profile changed between the plan and the delete; nothing was deleted")
+        return
+    client.delete(item.name)
+    core.forget(ctx, entry)
+    state.forget_managed(item.vm, ctx.team, item.profile)
+    item.action, item.reason = DELETE, "deleted"
