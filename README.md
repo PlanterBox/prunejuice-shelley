@@ -1,0 +1,137 @@
+# prunejuice-shelley
+
+A [PruneJuice](https://github.com/PlanterBox/prunejuice) plugin named `shelley`. `prj shelley profiles`
+publishes the agent profiles of a team (ADR-040) as [Shelley](https://exe.dev) profiles on the exe.dev VMs the
+team lists. It is a plan unless you pass `--write`. The catalog stays the source of truth: prj never reads a
+profile back into the catalog.
+
+It declares one profile format, `shelley-profile`, through core's `profile_formats` hook. Core (`prj validate`)
+runs the format's offline check on each shell.
+
+## Install
+
+```bash
+uv tool install --editable <prunejuice repo> --with-editable <this repo>
+```
+
+Needs a prunejuice with the profile publisher API (ADR-040 phases A-B: `profile_set`, `decide`, the ledger,
+`profile_formats`). An older prunejuice loads the plugin but refuses `profiles` with `shelley-core-missing`.
+Development uses the `agent-profiles` worktree through a path source in `pyproject.toml`; switch it to the
+git source once that has merged. `uv.lock` is not tracked (it records a local path).
+
+Enable it for a team (`teams.<team>.plugins`), list its VMs, and give the profile's entry the format:
+
+```bash
+prj prop set shelley.vms my-vm --team <team>             # a list: repeat or comma-separate as prj prop does
+```
+```toml
+[teams.<team>.profiles.reviewer]
+base = "reviewer"
+targets = ["shelley-profile"]       # the consent: this format publishes for this team
+```
+
+## Use
+
+```bash
+prj shelley token <vm>                  # show the command that would mint a token (runs nothing)
+prj shelley token <vm> --write          # mint it and store it in the Keychain
+prj shelley status [--team T] [--offline] [--json]
+prj shelley profiles [--team T]         # the plan: reads only
+prj shelley profiles --team T --write   # apply it
+prj shelley profiles --team T --write --prune --json
+```
+
+`profiles` flags: `--write` apply · `--adopt` record a same-named profile whose content is already identical ·
+`--force` take over a profile that is unowned or was edited on the VM · `--prune` delete profiles prj wrote that
+the catalog no longer wants · `--vm NAME` (repeatable) only these VMs · `--token-ref REF` · `--transport
+https|ssh` · `--json`. Flags must be spelled out in full.
+
+### What a write does, per profile
+
+1. Plan: `GET /api/profiles`, `/api/tools` (cached under `<state>/plugins/shelley/<vm>/tools.json`) and
+   `/api/system-prompt?profile=Default`, then `POST /api/system-prompt/check` on the exact prompt it would save.
+   Nothing is written.
+2. `--write`: re-`GET` right before each save and refuse (`changed-since-plan`) if the profile differs from the
+   plan's reading in any writable field; save a **complete** body (the live object's writable fields with the
+   shell's fields overlaid, because PUT is a full replace); `GET` again and compare; only then record the
+   ledger entry. A `POST` answered 409 is not retried: it is reported as `unowned-target`.
+
+### The composed prompt
+
+A shell with no `system_prompt` gets exactly: the marker, the live Default template with its trailing newlines
+trimmed, one blank line, then the instructions with every `{{` written `{{"{{"}}`:
+
+```
+{{- /* prj:managed team=T profile=P base=<sha256 of the Default> src=<source digest> */ -}}<Default>
+
+<instructions>
+```
+
+A shell may instead carry its own persona as `system_prompt`, with `{prj:instructions}` exactly once. The
+marker is put in front, the instructions are escaped at the slot, and bound property values are escaped too;
+the author's own `{{.WorkingDirectory}}` passes through unchanged. When Shelley's Default changes (an upgrade),
+the plan says `update (base changed)` and `status` reports `shelley-base-changed`.
+
+The Shelley name of a profile is the shell's `name` when it has one, else the catalog profile name. The shell
+holds Shelley's writable fields only: never `builtin`, `default`, `user_edited` or `project` (Shelley answers
+400, and the plugin refuses the shell first). Unknown fields are a 400 too, so the field set is closed.
+
+### Ownership (`decide`)
+
+The ledger (`state/receipts/profile/shelley/`) holds hashes and ids, never text. A profile's `managed_sha256`
+covers only the fields prj sets; settings tuned in the Shelley UI that the shell does not set (compaction, voice)
+are outside it and are kept, because the write overlays the live object. The names of the fields that hash
+covers are kept in `<state>/plugins/shelley/<vm>/managed.json`; without it a profile reads as modified until
+`--force`.
+
+| Plan says | Meaning |
+|---|---|
+| `create` / `ok` / `update` | no profile there / nothing to do / the parts or shell changed |
+| `update (base changed)` | Shelley's Default changed since the profile was written |
+| `adopt` | `--adopt`: the live profile already equals the desired one; only the ledger is written |
+| `missing` | prj wrote it and it is gone; recreated on `--write` |
+| `orphan` | prj wrote it and the catalog no longer wants it; deleted only with `--prune` |
+| `REFUSE unowned-target` | a profile of that name exists that prj did not write |
+| `REFUSE modified-target` | edited on the VM since prj wrote it |
+| `REFUSE renamed-target` | the marker is under another name (a rename in the UI); never a twin. `--force` starts over |
+| `REFUSE changed-since-plan` | it changed between the plan's read and the write |
+| `invalid` | cannot be published: a bad shell, an unknown tool, a prompt Shelley's dry run refuses, a built-in or project profile |
+
+## Safety
+
+- **The token is root-equivalent on the VM** (port 9999 reaches the Shelley service). It is a `secret-ref`
+  only: `keychain:prj-shelley/<vm>` by default, or `--token-ref env:NAME | keychain:svc/acct | op://...`. A
+  value where a reference belongs is refused and not echoed. The token is never printed, logged, put in the
+  ledger or in an exception: every token read or minted during an action is registered and replaced by
+  `[token]` in stdout, stderr, `--json` and prj error text by the output sink (`output.py`), and an unexpected
+  exception is reduced to its type name. It travels only in the `X-Exedev-Authorization` header.
+- `token <vm> --write` runs `ssh exe.dev ssh-key generate-api-key --vm=<vm> --ports=9999 --label=prj` and stores
+  the result with `security -i` (the token goes on stdin, never on a command line). The `prj` label lets you
+  revoke it from exe.dev. Without `--write` it only prints the command.
+- Every request carries `X-Shelley-Request: 1`. Timeouts are bounded (5 s connect, 20 s otherwise); only reads
+  are retried; redirects are not followed; environment proxies are ignored.
+- **Fallback transport** `--transport ssh`: `ssh <vm>.exe.xyz curl --unix-socket ~/.config/shelley/shelley.sock`
+  with the body on stdin. It needs no token.
+- **Nothing leaves without two consents** (the team lists the plugin; the entry's `targets` names the format),
+  and the plan states how many bytes of each prompt would leave. Core refuses secret-shaped parts and shells.
+- prj never touches Shelley's built-ins or project profiles and never sets a default profile.
+- A publish reaches **new conversations only**: a conversation snapshots its settings when it starts.
+
+## Exit codes
+
+0 in sync or fully applied · 1 changes pending or a refusal in a plan · 2 bad usage or missing configuration ·
+3 API, auth or tooling failure · 4 a write that refused a target.
+
+## Tests
+
+`uv run pytest` runs against a strict in-process fake of the Shelley API (`tests/fake.py`) and real prunejuice
+core: an unknown field is a 400, PUT is a full replace and cannot rename, a duplicate POST is 409, templates
+are checked, and the `X-Shelley-Request` header and the token are required. The suite blocks sockets and
+processes, and fails if an httpx client is built without a mock transport. Fixtures use synthetic VM names
+(`zz-test-vm`). Run anything that calls `prj` with `PRJ_STATE_DIR=$(mktemp -d)`.
+
+## Adding an action
+
+Add `configure_<name>` / `run_<name>` to `commands.py` and one `_action(registry, "<name>", ...)` line in
+`register_commands` (`__init__.py`): every action then refuses abbreviated flags and prints through the
+token-redacting sink.
