@@ -205,6 +205,7 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             src=p.src,
         )
         _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), (base, build), opts)
+        _absorb_upgrade(ctx, item, p, by_name.get(p.name), default, base, build)
         report.items.append(item)
 
     for profile, entry in sorted(entries.items()):
@@ -273,11 +274,46 @@ def _decide_item(
         item.action, item.reason = INVALID, f"unexpected decision {d.action}"
 
 
+def _absorb_upgrade(ctx, item: Item, p: Prepared, observed, default, base: str, build: dict) -> None:
+    """A Shelley upgrade whose Default digest is unchanged is not an update (no re-PUT per release).
+    The marker keeps the tag and commit of the last write; when the plan's only difference is that tag, the
+    desired prompt is rebuilt with the recorded one and, if that equals what prj wrote, the item is `ok`."""
+    marker = shell.marker_of(observed) if observed is not None else None
+    if (
+        item.action != UPDATE
+        or p.custom is not None
+        or marker is None
+        or marker["base"] != base
+        or marker["src"] != p.src
+        or marker["tag"] == build["tag"]
+        or item.entry is None
+    ):
+        return
+    prompt = shell.compose(
+        team=ctx.team,
+        profile=p.profile,
+        instructions=p.instructions,
+        default=default,
+        base=base,
+        tag=marker["tag"],
+        commit=marker["commit"],
+        src=p.src,
+        custom=None,
+    )
+    desired = {**item.desired, "system_prompt": prompt}
+    if shell.managed_sha256(desired, set(desired)) != item.entry.managed_sha256:
+        return
+    item.action, item.desired, item.bytes = OK, desired, len(prompt.encode())
+    item.desired_hash = item.entry.managed_sha256
+    item.reason = f"Shelley {build['tag']}; recorded {marker['tag']}"
+    item.change = ""
+
+
 def _classify(marker: dict | None, src: str, base: str, build: dict) -> tuple[str, str]:
     """(change, reason) of an update of a composed profile: did our content change, did Shelley's build?"""
     if marker is None:
         return "", ""
-    upgraded = marker["base"] != base or marker["tag"] != build["tag"]
+    upgraded = marker["base"] != base  # a new tag over the same Default is not a change
     content = marker["src"] != src
     if not upgraded:
         return "content", ""
@@ -286,8 +322,6 @@ def _classify(marker: dict | None, src: str, base: str, build: dict) -> tuple[st
         note = f"Shelley's Default changed on {build['tag']}"
     else:
         note = f"Shelley upgraded {old} \u2192 {build['tag']}"
-        if marker["base"] == base:
-            note += ", template unchanged"
     return ("both", f"content changed; {note}") if content else ("base", note)
 
 

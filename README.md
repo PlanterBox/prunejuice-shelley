@@ -72,9 +72,11 @@ trimmed, one blank line, then the instructions with every `{{` written `{{"{{"}}
 A shell may instead carry its own persona as `system_prompt`, with `{prj:instructions}` exactly once. The
 marker is put in front, the instructions are escaped at the slot, and bound property values are escaped too;
 the author's own `{{.WorkingDirectory}}` passes through unchanged. When Shelley's Default changes (an upgrade),
-the plan says `update (Shelley upgraded v0.2284… → v0.2290…)` (Shelley auto-updates often, so this is routine:
-low alarm, and `change` is `base` in `--json`). It stays distinct from a content change (`change: content`, no
-reason) and from both at once (`content changed; Shelley upgraded …`). `status` reports `shelley-base-changed`.
+the plan says `update (Shelley upgraded v0.2284… → v0.2290…)` (low alarm; `change` is `base` in `--json`). A
+Shelley upgrade whose Default digest is **unchanged** is not an update: the marker keeps the tag and commit of
+the last write, the plan says `ok (Shelley <new>; recorded <old>)` and nothing is re-PUT; `status` notes it at
+info level (`shelley-tag-differs`). A content change is `change: content`, and both is `content changed; Shelley
+upgraded …`. Only a changed Default digest raises `shelley-base-changed` in `status`.
 
 The Shelley name of a profile is the shell's `name` when it has one, else the catalog profile name. The shell
 holds Shelley's writable fields only: never `builtin`, `default`, `user_edited` or `project` (Shelley answers
@@ -91,7 +93,7 @@ until `--force`.
 | Plan says | Meaning |
 |---|---|
 | `create` / `ok` / `update` | no profile there / nothing to do / the parts or shell changed |
-| `update (Shelley upgraded A → B)` | Shelley's build or Default changed since the profile was written |
+| `update (Shelley upgraded A → B)` | Shelley's Default template changed since the profile was written |
 | `adopt` | `--adopt`: the live profile already equals the desired one; only the ledger is written |
 | `missing` | prj wrote it and it is gone; recreated on `--write` |
 | `orphan` | prj wrote it and the catalog no longer wants it; deleted only with `--prune` |

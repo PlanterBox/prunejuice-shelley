@@ -12,7 +12,7 @@ from .errors import Failure
 
 
 def vm_status(ctx, vm: str, client: Client | None, ref: str, mode: str = "") -> dict:
-    out: dict = {"vm": vm, "token_ref": ref, "token_mode": mode, "profiles": [], "findings": []}
+    out: dict = {"vm": vm, "token_ref": ref, "token_mode": mode, "profiles": [], "findings": [], "info": []}
     entries = core.entries(ctx, vm)
     if client is None:
         out["profiles"] = [{"profile": e.profile, "name": e.name, "state": "recorded"} for e in entries]
@@ -48,6 +48,14 @@ def vm_status(ctx, vm: str, client: Client | None, ref: str, mode: str = "") -> 
                         f"this profile was written; run `prj shelley profiles --team {ctx.team} --write`",
                     }
                 )
+            elif marker and marker["tag"] not in ("none", build["tag"]):
+                out["info"].append(
+                    {
+                        "code": "shelley-tag-differs",
+                        "profile": entry.profile,
+                        "message": f"Shelley is {build['tag']}; recorded {marker['tag']}; Default unchanged",
+                    }
+                )
         out["profiles"].append(item)
     return out
 
@@ -62,6 +70,8 @@ def render(result: dict) -> str:
             lines.append(f"  {p['state']:<9}  {p['profile']}  ({p['name']})")
         if not vm["profiles"] and not vm.get("error"):
             lines.append("  nothing recorded for this team yet")
+        for f in vm.get("info", []):
+            lines.append(f"  info: {f['profile']}: {f['message']}")
         for f in vm["findings"]:
             lines.append(f"  {f['code']}: {f['profile']}: {f['message']}")
     lines += [f"problem:     {p}" for p in result["problems"]]

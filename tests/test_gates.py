@@ -248,13 +248,44 @@ def test_a_changed_default_is_a_low_alarm_update_naming_both_builds_and_status_r
     assert env.json(action="status")[0] == 0
 
 
-def test_a_template_change_on_the_same_build_and_a_build_with_the_same_template_are_both_named(env):
+def test_a_template_change_on_the_same_build_is_named(env):
     env.run("--write")
     upgrade(env, tag="v0.2284.940706774", template=True)  # the template moved, the tag did not
     assert env.one()[1]["reason"] == "Shelley's Default changed on v0.2284.940706774"
+
+
+def test_a_shelley_upgrade_with_an_unchanged_default_is_ok_and_writes_nothing(env):
     env.run("--write")
-    upgrade(env, tag="v0.2291.5", template=False)  # a new build, the same template
-    assert env.one()[1]["reason"] == "Shelley upgraded v0.2284.940706774 \u2192 v0.2291.5, template unchanged"
+    recorded = env.live["system_prompt"]
+    writes = len(env.fake.writes)
+    upgrade(env, tag="v0.2291.5", commit="bbbbbbb0000000000000000000000000000000aa", template=False)
+    code, item = env.one()
+    assert (code, item["action"]) == (0, "ok")
+    assert item["reason"] == "Shelley v0.2291.5; recorded v0.2284.940706774"
+    assert "ok (Shelley v0.2291.5; recorded v0.2284.940706774)" in env.run()[1]
+    assert (
+        env.run("--write")[0] == 0
+        and len(env.fake.writes) == writes
+        and env.live["system_prompt"] == recorded
+    )
+    assert " tag=v0.2284.940706774 commit=838dfc4 " in env.live["system_prompt"], (
+        "the marker keeps the last write"
+    )
+    code, status = env.json(action="status")
+    assert code == 0 and status["ok"] is True and status["vms"][0]["findings"] == []
+    (info,) = status["vms"][0]["info"]
+    assert info["code"] == "shelley-tag-differs" and "v0.2291.5" in info["message"]
+    assert "info:" in env.run(action="status")[1]
+
+
+def test_a_content_change_during_a_tag_only_upgrade_writes_the_current_tag_without_alarm(env):
+    env.run("--write")
+    upgrade(env, tag="v0.2291.5", commit="bbbbbbb0000000000000000000000000000000aa", template=False)
+    env.add("reviewer", SHELL, instructions="New prose.")
+    code, item = env.one()
+    assert (item["action"], item["change"], item.get("reason", "")) == ("update", "content", "")
+    assert env.run("--write")[0] == 0
+    assert " tag=v0.2291.5 commit=bbbbbbb " in env.live["system_prompt"] and env.one()[1]["action"] == "ok"
 
 
 def test_a_content_change_is_distinct_from_a_shelley_upgrade(env):
