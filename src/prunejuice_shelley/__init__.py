@@ -118,8 +118,5 @@ def register_commands(registry):
     _action(registry, "profiles", "publish the team's profiles to Shelley (plan unless --write)")
     _action(registry, "status", "how each published profile stands on each VM (reads only)")
     _action(
-        registry,
-        "token",
-        "mint a VM-scoped API token into the Keychain (prints the command unless --write)",
-        "machine",
+        registry, "token", "how the token for one of the team's VMs is made (--write: Keychain mode only)"
     )

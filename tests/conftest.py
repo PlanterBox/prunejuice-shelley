@@ -60,6 +60,7 @@ class Env:
         self.vms = [VM]
         self.properties = {"site.label": "acme-label"}
         self.names: list[str] = []
+        self.project_props: dict | None = None  # properties of project `pa` of team acme
         self.keychain: dict[str, str] = {VM: TOKEN}
         self.minted: list[str] = []
         self.proc_calls: list[list[str]] = []
@@ -101,9 +102,16 @@ class Env:
         team = "".join(
             f'[teams.acme.profiles.{n}]\nbase = "{n}"\ntargets = ["shelley-profile"]\n' for n in self.names
         )
+        project = ""
+        if self.project_props is not None:
+            pp = "".join(f"{json.dumps(k)} = {json.dumps(v)}\n" for k, v in self.project_props.items())
+            project = (
+                f'[projects.pa]\nteam = "acme"\nname = "PA"\nrepo = "{self.tmp}/repo-pa"\nkind = "worktree"\n'
+                f'ownership = "own"\n[projects.pa.properties]\n{pp}'
+            )
         self.catalog.write_text(
             f'schema_version = 1\n[teams.acme]\nname = "Acme"\nhomes = ["{self.tmp}/home-acme"]\n'
-            f'plugins = ["shelley"]\n[teams.acme.properties]\n{vms}{props}{library}{team}'
+            f'plugins = ["shelley"]\n[teams.acme.properties]\n{vms}{props}{library}{team}{project}'
         )
 
     def run_proc(self, argv, *, input=None, timeout=30.0):

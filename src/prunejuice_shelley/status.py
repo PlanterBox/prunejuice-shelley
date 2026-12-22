@@ -78,11 +78,8 @@ def render(result: dict) -> str:
     return "\n".join(lines)
 
 
-def build(ns, ctx, open_client, token_mode) -> dict:
+def build(ns, ctx, vms, open_client, token_mode) -> dict:
     problems: list[str] = []
-    vms = list(ns.vm) if ns.vm else _property_vms(ctx)
-    if not vms:
-        problems.append("no VM: set the team property shelley.vms or pass --vm")
     result: dict = {"team": ctx.team, "vms": [], "problems": problems}
     for vm in vms:
         mode, ref = token_mode(ns, ctx, vm)
@@ -114,8 +111,3 @@ def build(ns, ctx, open_client, token_mode) -> dict:
         for v in result["vms"]
     )
     return result
-
-
-def _property_vms(ctx) -> list[str]:
-    value = ctx.properties.get("shelley.vms")
-    return [v for v in value if isinstance(v, str)] if isinstance(value, (list, tuple)) else []

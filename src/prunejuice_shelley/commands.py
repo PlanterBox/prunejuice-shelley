@@ -20,19 +20,29 @@ TRANSPORT = None
 SLEEP = None
 
 
-def team_vms(ctx, only: list[str] | None) -> list[str]:
-    value = ctx.properties.get("shelley.vms")
+def listed_vms(ctx) -> list[str]:
+    """The team's own `shelley.vms`: the team-level property only, never a project's or an effective value."""
+    value = ctx.team_properties.get("shelley.vms")
     configured = [v for v in value if isinstance(v, str)] if isinstance(value, (list, tuple)) else []
-    if only:
-        unknown = [v for v in only if v not in configured]
-        if unknown:
-            raise Failure(f"--vm {unknown[0]} is not in this team's shelley.vms")
-        return list(only)
-    if not configured:
-        raise Failure("no VM: set the team property shelley.vms (`prj prop set shelley.vms NAME --team T`)")
     for vm in configured:
         if (problem := secrets.vm_problem(vm)) is not None:
             raise Failure(f"shelley.vms: {vm!r}: {problem}")
+    return configured
+
+
+def team_vms(ctx, only: list[str] | None = None) -> list[str]:
+    """The destinations of an action, validated against the team's `shelley.vms` BEFORE a credential is
+    resolved or a transport built. An unlisted VM is refused (exit 2), whatever flag named it."""
+    configured = listed_vms(ctx)
+    if only:
+        for vm in only:
+            if (problem := secrets.vm_problem(vm)) is not None:
+                raise Failure(f"{vm!r}: {problem}")
+            if vm not in configured:
+                raise Failure(f"{vm} is not in team {ctx.team}'s shelley.vms; refusing to contact it")
+        return list(dict.fromkeys(only))
+    if not configured:
+        raise Failure("no VM: set the team property shelley.vms (`prj prop set shelley.vms NAME --team T`)")
     return configured
 
 
@@ -42,7 +52,7 @@ def check_ref(ns) -> None:
 
 
 def signing_key(ctx) -> str | None:
-    key = ctx.properties.get("shelley.signing-key") if ctx is not None else None
+    key = ctx.team_properties.get("shelley.signing-key") if ctx is not None else None
     return key if isinstance(key, str) and key else None
 
 
@@ -201,7 +211,7 @@ def configure_status(sp) -> None:
 def run_status(ns, ctx) -> int:
     try:
         check_ref(ns)
-        result = status.build(ns, ctx, open_client, token_mode)
+        result = status.build(ns, ctx, team_vms(ctx, ns.vm), open_client, token_mode)
     except Failure as exc:
         print(f"prj: shelley: {exc}", file=sys.stderr)
         return exc.code
@@ -232,11 +242,16 @@ def configure_token(sp) -> None:
     sp.add_argument("--json", action="store_true", help="print one JSON object")
 
 
-def run_token(ns) -> int:
+def run_token(ns, ctx) -> int:
     ref = secrets.default_ref(ns.vm)
     if (problem := secrets.vm_problem(ns.vm)) is not None:
         print(f"prj: shelley: {problem}", file=sys.stderr)
         return EXIT_USAGE
+    try:
+        team_vms(ctx, [ns.vm])
+    except Failure as exc:
+        print(f"prj: shelley: {exc}", file=sys.stderr)
+        return exc.code
     command = " ".join(secrets.mint_argv(ns.vm))
     if ns.signing_key:
         sign = " ".join(signing.sign_argv(ns.signing_key, ns.vm))

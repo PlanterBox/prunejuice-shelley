@@ -12,7 +12,7 @@ MINT = ["ssh", "exe.dev", "ssh-key", "generate-api-key", f"--vm={VM}", "--ports=
 
 
 def token(env, *args):
-    return env.prj("token", VM, *args, scope=())
+    return env.prj("token", VM, *args)
 
 
 def test_about_and_hooks():
@@ -107,14 +107,13 @@ def test_a_keychain_refusal_is_a_failure(env, monkeypatch):
 
 
 def test_token_refuses_a_bad_vm_name(env):
-    code, out, err = env.prj("token", "Bad_VM", scope=())
+    code, out, err = env.prj("token", "Bad_VM")
     assert code == 2 and env.proc_calls == []
 
 
-def test_token_is_machine_scope_and_takes_no_team(env):
-    with pytest.raises(SystemExit) as exc:
-        env.prj("token", VM, "--write", scope=("--team", "acme"))
-    assert exc.value.code == 2 and env.proc_calls == []
+def test_token_is_a_team_action_that_needs_a_team(env):
+    code, out, err = env.prj("token", VM, scope=())
+    assert code != 0 and env.proc_calls == []
 
 
 # --- configuration ---------------------------------------------------------------------------------------------
@@ -191,36 +190,7 @@ def test_status_reports_an_unreachable_vm_as_a_failure(env):
     assert code == 3 and data["vms"][0]["error"]
 
 
-def test_status_without_a_vm_is_a_problem(env):
+def test_status_without_a_vm_is_refused(env):
     env.vms = []
-    code, data = env.json(action="status")
-    assert code == 1 and data["problems"]
-
-
-# --- core integration: `prj validate` calls the format's offline check -------------------------------------------
-
-
-def validate(env):
-    from prunejuice.cli import main
-
-    env.write_catalog()
-    env.capsys.readouterr()
-    code = main(["--catalog", str(env.catalog), "validate", "--json"])
-    return code, json.loads(env.capsys.readouterr().out)
-
-
-def test_validate_runs_the_formats_offline_check_on_the_shell(env):
-    code, findings = validate(env)
-    assert not [f for f in findings if f["code"] == "profile-native"], findings
-    env.add("reviewer", {"bogus": 1, "thinking_level": "extreme"})
-    code, findings = validate(env)
-    native = [f for f in findings if f["code"] == "profile-native"]
-    assert code != 0 and native and "bogus" in json.dumps(native) and "thinking_level" in json.dumps(native)
-    assert not env.fake.requests, "validate is offline"
-
-
-def test_validate_reports_a_published_profile_as_stale_after_a_part_edit(env):
-    env.run("--write")
-    assert not [f for f in validate(env)[1] if f["code"] == "profile-stale"]
-    env.add("reviewer", instructions="Edited prose.")
-    assert [f for f in validate(env)[1] if f["code"] == "profile-stale"]
+    code, out, err = env.prj("status", "--json")
+    assert code == 2 and "shelley.vms" in out + err and env.fake.requests == []

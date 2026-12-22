@@ -143,20 +143,20 @@ def test_the_token_header_carries_the_signed_token_and_the_shelley_header(signed
 
 
 def test_token_in_signing_mode_does_nothing_on_write_except_explain(env):
-    code, out, err = env.prj("token", VM, "--signing-key", KEY, "--write", scope=())
+    code, out, err = env.prj("token", VM, "--signing-key", KEY, "--write")
     assert code == 0 and env.proc_calls == [] and env.minted == [] and env.keychain == {VM: TOKEN}
     assert "signing mode" in out and "does nothing" in out and "ssh-key add" in out
     assert f"ssh-keygen -Y sign -f {KEY} -n v0@zz-test-vm.exe.xyz" in out
 
 
 def test_token_in_signing_mode_json(env):
-    code, out, _ = env.prj("token", VM, "--signing-key", KEY, "--json", scope=())
+    code, out, _ = env.prj("token", VM, "--signing-key", KEY, "--json")
     data = json.loads(out)
     assert data["mode"] == "signing" and data["written"] is False and data["key"] == KEY
 
 
 def test_token_without_a_key_says_it_is_keychain_mode(env):
-    code, out, _ = env.prj("token", VM, scope=())
+    code, out, _ = env.prj("token", VM)
     assert "keychain mode" in out and "shelley.signing-key" in out and env.proc_calls == []
 
 

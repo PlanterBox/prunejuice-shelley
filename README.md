@@ -34,7 +34,7 @@ targets = ["shelley-profile"]       # the consent: this format publishes for thi
 
 ```bash
 prj prop set shelley.signing-key ~/.ssh/prj-shelley.pub --team <team>   # recommended: no token is stored
-prj shelley token <vm> [--signing-key PUBKEY]  # which token mode applies, and what it would run (runs nothing)
+prj shelley token <vm> [--team T] [--signing-key PUBKEY]  # which token mode applies, and what it would run (runs nothing)
 prj shelley token <vm> --write          # keychain mode only: mint a token and store it in the Keychain
 prj shelley status [--team T] [--offline] [--json]
 prj shelley profiles [--team T]         # the plan: reads only
@@ -44,7 +44,7 @@ prj shelley profiles --team T --write --prune --json
 
 `profiles` flags: `--write` apply · `--adopt` record a same-named profile whose content is already identical ·
 `--force` take over a profile that is unowned or was edited on the VM · `--prune` delete profiles prj wrote that
-the catalog no longer wants · `--vm NAME` (repeatable) only these VMs · `--token-ref REF` · `--transport
+the catalog no longer wants · `--vm NAME` (repeatable) only these VMs, which must be in the team's own `shelley.vms` (never a project's; an unlisted VM is refused with exit 2 before any credential is read or signed) · `--token-ref REF` · `--transport
 https|ssh` · `--json`. Flags must be spelled out in full.
 
 ### What a write does, per profile
