@@ -276,3 +276,52 @@ def test_a_create_is_verified_on_every_field_that_was_sent(env):
     env.fake.before.append(clobber)
     code, item = env.one("--write")
     assert (code, item["reason"]) == (3, "verify") and env.ledger_files() == []
+
+
+# --- f. the plan states what leaves the machine -------------------------------------------------------------------
+
+
+def test_the_plan_names_target_bytes_variables_and_the_remote_dry_run(env):
+    env.add(
+        "reviewer",
+        {**SHELL, "voice_prompt": "label {prj:prop.site.label}"},
+        instructions="Team {prj:team.name}.",
+    )
+    code, data = env.json()
+    (vm,) = data["vms"]
+    (item,) = vm["items"]
+    assert vm["target"] == "https://zz-test-vm.shelley.exe.xyz"
+    assert item["dry_run"] is True and item["check_bytes"] > 0 and item["body_bytes"] > item["check_bytes"]
+    assert set(item["variables"]) >= {"team.name"} and all(isinstance(v, str) for v in item["variables"])
+    assert "Acme" not in json.dumps(item) and "acme-label" not in json.dumps(item), "names only, never values"
+
+
+def test_the_text_plan_says_it_too(env):
+    code, text = env.run()
+    assert "https://zz-test-vm.shelley.exe.xyz" in text
+    assert (
+        "leaves this machine: to https://zz-test-vm.shelley.exe.xyz; remote dry run: POST /api/system-prompt/check"
+        in text
+    )
+    assert "save: " in text and "(the full body)" in text
+
+
+def test_the_stated_body_size_is_the_size_actually_sent(env):
+    env.run("--write")
+    env.add("reviewer", SHELL, instructions="Different prose.")
+    code, item = env.one()
+    env.run("--write")
+    (_, _, body) = [e for e in env.fake.log if e[0] == "PUT"][-1]
+    assert item["body_bytes"] == len(json.dumps(body, ensure_ascii=False).encode())
+
+
+def test_an_item_that_saves_nothing_still_reports_the_dry_run(env):
+    env.run("--write")
+    code, item = env.one()
+    assert item["action"] == "ok" and item["dry_run"] is True and "body_bytes" not in item
+    assert "nothing is saved" in env.run()[1]
+
+
+def test_the_ssh_transport_is_named_as_the_target(env):
+    code, data = env.json("--transport", "ssh")
+    assert data["vms"][0]["target"] == "ssh zz-test-vm.exe.xyz (unix socket)"

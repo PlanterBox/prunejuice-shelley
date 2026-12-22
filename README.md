@@ -99,11 +99,22 @@ until `--force`.
 | `orphan` | prj wrote it and the catalog no longer wants it; deleted only with `--prune` |
 | `REFUSE unowned-target` | a profile of that name exists that prj did not write |
 | `REFUSE modified-target` | edited on the VM since prj wrote it |
-| `REFUSE renamed-target` | the marker is under another name (a rename in the UI); never a twin. `--force` starts over |
+| `REFUSE renamed-target` | the marker is under another name (a rename in the UI), found at plan time or on the pre-write re-GET; never a twin, not even with `--force`: rename it back or delete it, then run again |
+| `REFUSE protected-target` | the live profile is a built-in, the default or a project profile (or the shell names `Default`/`Assistant`); no flag overrides this, at plan, pre-write and before every DELETE |
+| `REFUSE unknown-live-field NAME` | the live profile has a field this plugin does not know (Shelley schema drift); a full replace would drop it |
 | `REFUSE changed-since-plan` | it changed between the plan's read and the write |
 | `invalid` | cannot be published: a bad shell, an unknown tool, a prompt Shelley's dry run refuses, a built-in or project profile |
 
 ## Safety
+
+- **Destinations are the team's own `shelley.vms`** (the team-level property, never a project's) and every
+  action (`profiles`, `status`, `token`) checks `--vm`/`<vm>` against it before a credential is read or signed
+  and before any transport exists. `token` is a team action for that reason (`--team`/cwd).
+- **What leaves the machine** is stated per target in the plan: the host, the bytes of the full body a save
+  would send, the bytes sent to the remote dry run (`POST /api/system-prompt/check`, which runs for every valid
+  profile), and the names (never values) of the variables bound.
+- **Secrets** are scanned in the parsed, bound string values (`Format.strings` and core's `scan_secrets`) and in
+  the body right before it is sent; the marker's digests are not scanned.
 
 - **Local signing is the default when `shelley.signing-key` is set: prj stores no token.** Per run it signs
   `exe0.<b64url PERMS>.<b64url SSHSIG>` with `PERMS = {"exp":<now+300>,"ports":[9999]}` (compact JSON; `exp` is

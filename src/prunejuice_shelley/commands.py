@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sys
 
-from . import core, plan, secrets, signing, status
+from . import api, core, plan, secrets, signing, status
 from .api import ApiError, Client, HttpsTransport, SshTransport
 from .errors import EXIT_API, EXIT_REFUSED, EXIT_USAGE, Failure
 
@@ -125,16 +125,32 @@ def exit_code(reports: list[plan.VmReport], opts: plan.Options) -> int:
     return 0 if all(i.action == plan.OK for i in items) else 1
 
 
+def leaves(item, target: str) -> str:
+    parts = [f"remote dry run: POST /api/system-prompt/check, {item.check_bytes} bytes"]
+    if item.body_bytes:
+        parts.append(f"save: {item.body_bytes} bytes (the full body)")
+    else:
+        parts.append("nothing is saved")
+    if item.variables:
+        parts.append("variables bound: " + ", ".join(item.variables))
+    return f"to {target}; " + "; ".join(parts)
+
+
+def target_of(ns, vm: str) -> str:
+    return f"ssh {vm}.exe.xyz (unix socket)" if ns.transport == "ssh" else f"https://{vm}.{api.HOST_SUFFIX}"
+
+
 def render_plan(team: str, reports: list[plan.VmReport], opts: plan.Options) -> str:
     lines = [f"team {team}: " + ("write" if opts.write else "plan (nothing is written; add --write)")]
     for r in reports:
-        lines.append(f"{r.vm}  https://{r.vm}.shelley.exe.xyz")
+        lines.append(f"{r.vm}  {r.target}")
         if r.error:
             lines.append(f"  ERROR  {r.error}")
         for i in r.items:
-            size = f"  [{i.bytes} bytes leave this machine]" if i.bytes and i.action not in (plan.OK,) else ""
             extra = f"  -- {i.detail}" if i.detail else ""
-            lines.append(f"  {i.label():<34} {i.profile} -> {i.name}{size}{extra}")
+            lines.append(f"  {i.label():<34} {i.profile} -> {i.name}{extra}")
+            if i.check_bytes:
+                lines.append(f"      leaves this machine: {leaves(i, r.target)}")
         if not r.items and not r.error:
             lines.append("  nothing to publish")
     return "\n".join(lines)
@@ -151,7 +167,7 @@ def run_profiles(ns, ctx) -> int:
         views = core.profile_set(ctx, core.FORMAT)
         prepared = [plan.prepare(view) for view in views]
         for vm in vms:
-            report = plan.VmReport(vm)
+            report = plan.VmReport(vm, target=target_of(ns, vm))
             reports.append(report)
             client = None
             try:
@@ -181,6 +197,7 @@ def run_profiles(ns, ctx) -> int:
                     "vms": [
                         {
                             "vm": r.vm,
+                            "target": r.target,
                             "items": [i.public() for i in r.items],
                             **({"error": r.error} if r.error else {}),
                         }

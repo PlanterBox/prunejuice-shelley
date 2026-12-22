@@ -369,7 +369,7 @@ def test_the_plan_reads_only(env):
     )
     assert {r.split()[0] for _, r in env.fake.requests} == {"GET", "POST"}
     assert all(r.endswith("/api/system-prompt/check") for _, r in env.fake.requests if r.startswith("POST"))
-    assert "leave this machine" in text
+    assert "leaves this machine" in text
 
 
 def test_a_write_verifies_by_reading_back(env):

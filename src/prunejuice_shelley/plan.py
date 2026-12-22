@@ -8,6 +8,7 @@ ledger entry. Ownership is core's `decide()` over the managed hash.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from prunejuice.errors import PrjError
@@ -47,6 +48,7 @@ class Prepared:
     src: str = ""
     problems: list[str] = field(default_factory=list)
     protected: bool = False  # the Shelley name is a built-in's
+    variables: list = field(default_factory=list)
     overrides: set[str] = field(default_factory=set)  # tool names the shell mentions
 
 
@@ -58,7 +60,9 @@ class Item:
     action: str
     reason: str = ""
     detail: str = ""
-    bytes: int = 0
+    check_bytes: int = 0  # the composed prompt, sent to the remote dry run
+    body_bytes: int = 0  # the full body a save would send (0: nothing is saved)
+    variables: list = field(default_factory=list)  # names of the variables bound; never values
     # internals, never printed
     desired: dict | None = field(default=None, repr=False)  # the fields prj sets (incl. name, system_prompt)
     desired_hash: str = field(default="", repr=False)
@@ -81,8 +85,13 @@ class Item:
             out["change"] = self.change
         if self.detail:
             out["detail"] = self.detail
-        if self.bytes:
-            out["bytes"] = self.bytes
+        if self.check_bytes:
+            out["dry_run"] = True
+            out["check_bytes"] = self.check_bytes
+        if self.body_bytes:
+            out["body_bytes"] = self.body_bytes
+        if self.variables:
+            out["variables"] = self.variables
         return out
 
 
@@ -91,6 +100,7 @@ class VmReport:
     vm: str
     items: list[Item] = field(default_factory=list)
     error: str = ""
+    target: str = ""  # where the requests go (host), for the plan's account of what leaves
 
 
 # --- preparing the team's profiles (independent of the VM) --------------------------------------------
@@ -138,6 +148,7 @@ def prepare(view) -> Prepared:
         return out
     out.instructions = view.instructions
     out.src = view.source_digest
+    out.variables = sorted(getattr(view, "variables", {}) or {})
     out.overrides = set(out.fields.get("tool_overrides", {}))
     return out
 
@@ -239,13 +250,18 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             p.profile,
             p.name,
             "",
-            bytes=len(prompt.encode()),
+            check_bytes=len(prompt.encode()),
+            variables=p.variables,
             desired=desired,
             desired_hash=shell.managed_sha256(desired, _keys(p)),
             src=p.src,
         )
         _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), (base, build), opts)
         _absorb_upgrade(ctx, item, p, by_name.get(p.name), default, base, build)
+        if item.action in (CREATE, MISSING, UPDATE):
+            item.body_bytes = len(
+                json.dumps(shell.full_body(by_name.get(p.name), item.desired), ensure_ascii=False).encode()
+            )
         report.items.append(item)
 
     for profile, entry in sorted(entries.items()):
@@ -344,7 +360,7 @@ def _absorb_upgrade(ctx, item: Item, p: Prepared, observed, default, base: str, 
     desired = {**item.desired, "system_prompt": prompt}
     if shell.managed_sha256(desired, set(desired)) != item.entry.managed_sha256:
         return
-    item.action, item.desired, item.bytes = OK, desired, len(prompt.encode())
+    item.action, item.desired, item.check_bytes = OK, desired, len(prompt.encode())
     item.desired_hash = item.entry.managed_sha256
     item.reason = f"Shelley {build['tag']}; recorded {marker['tag']}"
     item.change = ""
