@@ -65,6 +65,7 @@ def profile_formats():
             remote=True,
             takes_effect="new conversations",
             check=shell.check,
+            **core.format_extras(shell.strings),
         )
     ]
 

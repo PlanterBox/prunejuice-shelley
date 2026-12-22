@@ -26,6 +26,31 @@ except ImportError:  # an older prunejuice: the profile API is missing
     Format = None  # type: ignore[assignment,misc]
 
 
+def format_extras(strings) -> dict:
+    """`Format.strings` where core knows it (it lets core scan the parsed values of a shell)."""
+    fields = getattr(Format, "__dataclass_fields__", {})
+    return {"strings": strings} if "strings" in fields else {}
+
+
+def scan_secrets(values) -> list[str]:
+    """One short reason per secret-shaped string (never the string). Core's scanner; a plain fallback if an
+    older core lacks it."""
+    fn = getattr(_plugins, "scan_secrets", None) if _plugins is not None else None
+    if fn is not None:
+        return fn(values)
+    from prunejuice import invariants
+
+    out = []
+    for v in values:
+        if not isinstance(v, str):
+            raise TypeError("scan_secrets takes strings")
+        if why := invariants.secret_shape(v) or next(
+            filter(None, map(invariants.secret_shape, v.split())), None
+        ):
+            out.append(why)
+    return out
+
+
 def _need() -> None:
     if not USING_CORE:
         raise PrjError(

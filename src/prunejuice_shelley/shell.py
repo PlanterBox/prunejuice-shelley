@@ -209,6 +209,37 @@ def check(data: bytes, known_tools: set[str] | None = None) -> list[str]:
     return problems(shell, known_tools if known_tools is not None else cached_tools())
 
 
+def walk(value, keys: bool = False):
+    """Every string in a parsed JSON value (and, with `keys`, every object key)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from walk(item, keys)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if keys:
+                yield key
+            yield from walk(item, keys)
+
+
+def scannable(body: dict) -> list[str]:
+    """Every string of a body about to be sent, for the secret scan. The marker is prj's own label: its
+    digests are hex by design and are not scanned."""
+    plain = (
+        {**body, "system_prompt": MARKER_RE.sub("", body["system_prompt"], count=1)}
+        if isinstance(body.get("system_prompt"), str)
+        else body
+    )
+    return list(walk(plain, keys=True))
+
+
+def strings(data: bytes) -> list[str]:
+    """`Format.strings`: every parsed string VALUE of a shell (escapes resolved), for core's secret scan."""
+    parsed, _ = parse(data)
+    return list(walk(parsed)) if parsed is not None else []
+
+
 def cached_tools() -> set[str] | None:
     """Tool names from the cached `/api/tools` of every VM, or None when nothing is cached."""
     from . import state

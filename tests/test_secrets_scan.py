@@ -1,0 +1,70 @@
+"""Secrets are scanned in the PARSED, BOUND values of a shell and in the composed prompt, not its source text."""
+
+import json
+
+import pytest
+
+from conftest import SHELL
+from fake import VM
+from prunejuice_shelley import core, shell
+
+TOKEN_SHAPE = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"
+ESCAPED = (
+    "gh\\u0070_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"  # JSON p == "p": the source text has no token shape
+)
+
+
+def test_the_escaped_value_really_hides_the_token_from_the_source_text():
+    text = '{"voice_prompt": "%s"}' % ESCAPED
+    assert TOKEN_SHAPE not in text and json.loads(text)["voice_prompt"] == TOKEN_SHAPE
+
+
+@pytest.mark.parametrize("field", ["voice_prompt", "idle_compaction_prompt", "model"])
+def test_a_json_escaped_secret_in_a_shell_value_is_never_published(env, field):
+    env.add("reviewer", raw=('{"%s": "%s"}' % (field, ESCAPED)).encode())
+    code, item = env.one("--write", "--force")
+    assert code == 4 and item["action"] in ("invalid", "REFUSE")
+    assert "secret" in item["reason"] or "secret" in item.get("detail", "")
+    assert env.fake.writes == [] and env.fake.checks == [] and env.ledger_files() == []
+    assert TOKEN_SHAPE not in json.dumps(item) and ESCAPED not in json.dumps(item)
+
+
+def test_a_json_escaped_secret_in_a_custom_system_prompt_is_never_published(env):
+    prompt = "{prj:instructions}\\n" + ESCAPED
+    env.add("reviewer", raw=('{"system_prompt": "%s"}' % prompt).encode())
+    code, item = env.one("--write")
+    assert code == 4 and env.fake.writes == [] and env.fake.checks == []
+
+
+def test_a_secret_in_a_tool_override_name_or_nested_value_is_found(env):
+    env.add("reviewer", raw=('{"tool_overrides": {"%s": "on"}}' % ESCAPED).encode())
+    assert env.one("--write")[0] == 4 and env.fake.writes == []
+    assert shell.strings(b'{"a": ["x", {"b": "y"}], "c": 1}') == ["x", "y"]
+
+
+def test_the_format_declares_strings_and_core_gets_the_parsed_values():
+    import prunejuice_shelley
+
+    (fmt,) = prunejuice_shelley.profile_formats()
+    assert fmt.strings is not None and fmt.strings(('{"voice_prompt": "%s"}' % ESCAPED).encode()) == [
+        TOKEN_SHAPE
+    ]
+    assert fmt.strings(b"not json") == []
+
+
+def test_the_body_is_scanned_again_right_before_it_is_sent(env):
+    """A secret that reached the live object after the plan (a UI edit of an unmanaged field) is not re-sent."""
+    env.run("--write")
+    env.fake.ui_edit("reviewer", idle_compaction_prompt=TOKEN_SHAPE)  # unmanaged: the overlay would carry it
+    env.add("reviewer", SHELL, instructions="New prose.")
+    code, item = env.one("--write")
+    assert code == 4 and "secret" in (item["reason"] + item.get("detail", ""))
+    assert [m for m, _, _ in env.fake.log if m == "PUT"] == []
+
+
+def test_core_scan_secrets_is_used_and_returns_reasons_not_values():
+    assert core.scan_secrets(["fine", TOKEN_SHAPE])
+    assert TOKEN_SHAPE not in " ".join(core.scan_secrets([TOKEN_SHAPE]))
+    with pytest.raises(TypeError):
+        core.scan_secrets([1])
+    assert VM

@@ -214,6 +214,11 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             )
             continue
         desired = {**p.fields, "name": p.name, "system_prompt": prompt}
+        if reasons := core.scan_secrets(shell.scannable(desired)):
+            report.items.append(
+                _invalid(vm, p, f"profile-looks-secret: {len(reasons)} bound value(s) {reasons[0]}")
+            )
+            continue
         item = Item(
             vm,
             p.profile,
@@ -397,16 +402,21 @@ def _save(ctx, client: Client, item: Item) -> None:
     if item.action == ADOPT:
         _record(ctx, item, current)
         return
+    body = shell.full_body(current, item.desired)
+    if reasons := core.scan_secrets(shell.scannable(body)):
+        item.action, item.reason = INVALID, f"profile-looks-secret: {len(reasons)} value(s) {reasons[0]}"
+        item.detail = "nothing was sent"
+        return
     if current is None:
         try:
-            client.create(shell.full_body(None, item.desired))
+            client.create(body)
         except ApiError as exc:
             if exc.status != 409:
                 raise
             _replan_after_conflict(client, item)
             return
     else:
-        client.update(item.name, shell.full_body(current, item.desired))
+        client.update(item.name, body)
     after = _live_by_name(client).get(item.name)
     if after is None or shell.managed_sha256(after, set(item.desired)) != item.desired_hash:
         item.action, item.reason, item.detail = (
