@@ -161,14 +161,6 @@ def test_a_rename_in_the_ui_is_renamed_target_and_never_a_twin(env):
     assert [m for m, _, _ in posted(env)] == ["POST"]  # only the first, original write
 
 
-def test_force_is_the_only_way_past_a_rename_and_says_the_old_profile_stays(env):
-    assert env.run("--write")[0] == 0
-    env.fake.ui_rename("reviewer", "reviewer-renamed")
-    code, item = env.one("--write", "--force")
-    assert (code, item["action"]) == (0, "create") and "reviewer-renamed" in item["reason"]
-    assert {"reviewer", "reviewer-renamed"} <= set(env.fake.profiles)
-
-
 def test_a_catalog_rename_posts_the_new_profile_and_the_old_is_an_orphan_until_prune_deletes_it(env):
     assert env.run("--write")[0] == 0
     env.add("lead")  # the catalog renamed reviewer -> lead

@@ -64,6 +64,7 @@ class Item:
     src: str = field(default="", repr=False)
     observed_full: str | None = field(default=None, repr=False)  # canonical writable fields at plan time
     entry: object = field(default=None, repr=False)
+    observed_hash: str | None = field(default=None, repr=False)  # live managed hash over the entry's fields
     change: str = ""  # for an update: "content", "base" (Shelley upgraded) or "both"
 
     def label(self) -> str:
@@ -258,7 +259,7 @@ def _decide_item(
     # gained a field is an update, not a modification. Without the record, the current fields are used.
     then = set(entry.managed_fields or keys) if entry else keys
     observed_hash = shell.managed_sha256(observed, then) if observed is not None else None
-    item.entry = entry
+    item.entry, item.observed_hash = entry, observed_hash
     item.observed_full = _writable_hash(observed) if observed is not None else None
     other = _renamed_elsewhere(ctx, p, markers) if observed is None else None
     d = core.decide(
@@ -267,12 +268,12 @@ def _decide_item(
         observed_hash,
         renamed=other is not None,
         adopt=opts.adopt,
-        force=opts.force,
+        force=opts.force and other is None,  # never a twin: --force does not start over past a rename
     )
     if d.refused:
         item.action, item.reason, item.detail = REFUSE, d.code, d.text
         if d.code == RENAMED:
-            item.detail = f"found under the name {other!r}; rename it back, or --force to start over"
+            item.detail = f"found under the name {other!r}; rename it back or delete it, then run again"
     elif d.action == "create":
         item.action = CREATE
         if other is not None:
@@ -309,6 +310,7 @@ def _absorb_upgrade(ctx, item: Item, p: Prepared, observed, default, base: str, 
         or marker["src"] != p.src
         or marker["tag"] == build["tag"]
         or item.entry is None
+        or item.observed_hash != item.entry.managed_sha256  # only an untouched profile may skip the write
     ):
         return
     prompt = shell.compose(
@@ -392,9 +394,13 @@ def _refuse(item: Item, reason: str, detail: str = "") -> None:
 
 
 def _save(ctx, client: Client, item: Item) -> None:
-    current = _live_by_name(client).get(item.name)
+    fresh = _live_by_name(client)
+    current = fresh.get(item.name)
     if protected(current):
         _refuse(item, PROTECTED, _protected_text(current))
+        return
+    if current is None and (twin := _twin(ctx, item, fresh)) is not None:
+        _refuse(item, RENAMED, f"found under the name {twin!r}; rename it back or delete it, then run again")
         return
     if (_writable_hash(current) if current is not None else None) != item.observed_full:
         _refuse(item, CHANGED, "the profile changed between the plan and the write; nothing was written")
@@ -428,6 +434,15 @@ def _save(ctx, client: Client, item: Item) -> None:
     _record(ctx, item, after)
     if item.action == MISSING:
         item.action = CREATE
+
+
+def _twin(ctx, item: Item, fresh: dict) -> str | None:
+    """A profile under ANOTHER name whose marker says it is this one (checked on the pre-write re-GET)."""
+    for name, live in fresh.items():
+        m = shell.marker_of(live)
+        if name != item.name and m and m["team"] == ctx.team and m["profile"] == item.profile:
+            return name
+    return None
 
 
 def _record(ctx, item: Item, observed: dict) -> None:
