@@ -150,26 +150,28 @@ def test_without_prune_an_orphan_is_only_reported(env):
     assert code == 0 and acts[(VM, "reviewer")][0] == "orphan" and "reviewer" in env.fake.profiles
 
 
-def test_deleting_the_default_profile_is_an_api_error_not_a_crash(env):
+def test_deleting_the_default_profile_is_refused_before_shelley_is_asked(env):
     env.run("--write")
     [env.remove(n) for n in list(env.names)]
     env.fake.profiles["reviewer"]["default"] = True  # someone made it the default: Shelley answers 409
     code, acts = env.actions("--write", "--prune")
-    assert code == 3 and acts[(VM, "reviewer")][0] == "error" and "reviewer" in env.fake.profiles
+    assert code == 4 and acts[(VM, "reviewer")] == ("REFUSE", "protected-target")
+    assert "reviewer" in env.fake.profiles
 
 
 @pytest.mark.parametrize("name", ["Default", "Assistant"])
 def test_builtins_are_never_touched(env, name):
     env.add("reviewer", {**SHELL, "name": name})
     code, item = env.one("--write", "--force")
-    assert (code, item["action"]) == (4, "invalid") and "built-in" in item["reason"]
+    assert (code, item["action"], item["reason"]) == (4, "REFUSE", "protected-target")
     assert env.fake.writes == []
 
 
 def test_a_project_profile_is_never_overwritten_even_with_force(env):
     env.fake.add(profile_record(name="reviewer", project=True))
     code, item = env.one("--write", "--force")
-    assert (code, item["action"]) == (4, "invalid") and env.fake.writes == []
+    assert (code, item["action"], item["reason"]) == (4, "REFUSE", "protected-target")
+    assert env.fake.writes == []
 
 
 def test_two_profiles_may_not_share_a_shelley_name(env):

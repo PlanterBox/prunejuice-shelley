@@ -21,6 +21,8 @@ CREATE, OK, UPDATE, ADOPT = "create", "ok", "update", "adopt"
 MISSING, ORPHAN, DELETE, FORGET = "missing", "orphan", "delete", "forget"
 REFUSE, INVALID, ERROR = "REFUSE", "invalid", "error"
 CHANGED = "changed-since-plan"
+PROTECTED = "protected-target"
+PROTECTED_FLAGS = ("builtin", "default", "project")
 MODIFIED, UNOWNED, RENAMED = "modified-target", "unowned-target", "renamed-target"
 
 
@@ -43,6 +45,7 @@ class Prepared:
     instructions: str = ""
     src: str = ""
     problems: list[str] = field(default_factory=list)
+    protected: bool = False  # the Shelley name is a built-in's
     overrides: set[str] = field(default_factory=set)  # tool names the shell mentions
 
 
@@ -113,9 +116,7 @@ def prepare(view) -> Prepared:
         out.problems = [f"profile-native: {b}" for b in bad]
         return out
     out.name = parsed.get("name", view.name)
-    if out.name in shell.BUILTIN_NAMES:
-        out.problems = [f"{out.name} is a built-in Shelley profile; prj never touches built-ins"]
-        return out
+    out.protected = out.name in shell.BUILTIN_NAMES
     try:
         out.fields = _bind_value(
             view, {k: v for k, v in parsed.items() if k not in ("system_prompt", "name")}
@@ -135,12 +136,28 @@ def prepare(view) -> Prepared:
 # --- planning one VM ----------------------------------------------------------------------------------
 
 
+def protected(live: dict | None) -> bool:
+    """A built-in, the default or a project profile: never saved over, never deleted, whatever the flags."""
+    return live is not None and any(live.get(f) for f in PROTECTED_FLAGS)
+
+
 def _writable_hash(live: dict) -> str:
     return shell.sha256(shell.canonical({k: live.get(k) for k in shell.WRITABLE}))
 
 
 def _keys(prepared: Prepared) -> set[str]:
     return set(prepared.fields) | {"name", "system_prompt"}
+
+
+def _protected_text(live) -> str:
+    flags = ", ".join(f for f in PROTECTED_FLAGS if live.get(f))
+    return (
+        f"a protected Shelley profile ({flags}); prj never saves over or deletes it, with or without --force"
+    )
+
+
+def _protected(vm: str, profile: str, name: str, what: str) -> Item:
+    return Item(vm, profile, name, REFUSE, PROTECTED, f"{name} is {what}; prj never touches it")
 
 
 def _invalid(vm: str, p: Prepared, why: str) -> Item:
@@ -172,6 +189,9 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             report.items.append(_invalid(vm, p, f"{p.name} is also the Shelley name of {seen_names[p.name]}"))
             continue
         seen_names[p.name] = p.profile
+        if p.protected:
+            report.items.append(_protected(vm, p.profile, p.name, "a built-in Shelley profile"))
+            continue
         if unknown := sorted(p.overrides - tools):
             why = f"tool_overrides names a tool this Shelley lacks: {', '.join(unknown)}"
             report.items.append(_invalid(vm, p, why))
@@ -225,11 +245,8 @@ def _decide_item(
     ctx, item: Item, p: Prepared, by_name: dict, markers: dict, entry, current: tuple, opts: Options
 ) -> None:
     observed = by_name.get(p.name)
-    if observed is not None and (observed.get("builtin") or observed.get("project")):
-        item.action, item.reason = (
-            INVALID,
-            f"{p.name} is a built-in or project profile; prj never touches those",
-        )
+    if protected(observed):
+        item.action, item.reason, item.detail = REFUSE, PROTECTED, _protected_text(observed)
         return
     keys = _keys(p)
     # An entry's hash covers the fields prj set THEN: compare the live object over those, so a shell that
@@ -331,6 +348,9 @@ def _orphan(ctx, vm: str, entry, by_name: dict, opts: Options) -> Item:
     if observed is None:
         item.action, item.reason = FORGET, "already gone from the VM; the ledger entry is dropped on --prune"
         return item
+    if protected(observed):
+        item.action, item.reason, item.detail = REFUSE, PROTECTED, _protected_text(observed)
+        return item
     item.observed_full = _writable_hash(observed)
     fields = entry.managed_fields or None
     # Without the record of the fields prj set the hash cannot be re-derived: it reads as modified.
@@ -368,6 +388,9 @@ def _refuse(item: Item, reason: str, detail: str = "") -> None:
 
 def _save(ctx, client: Client, item: Item) -> None:
     current = _live_by_name(client).get(item.name)
+    if protected(current):
+        _refuse(item, PROTECTED, _protected_text(current))
+        return
     if (_writable_hash(current) if current is not None else None) != item.observed_full:
         _refuse(item, CHANGED, "the profile changed between the plan and the write; nothing was written")
         return
@@ -424,6 +447,9 @@ def _prune(ctx, client: Client, item: Item) -> None:
     if observed is None:
         core.forget(ctx, entry)
         item.action, item.reason = FORGET, "already gone; the ledger entry is dropped"
+        return
+    if protected(observed):
+        _refuse(item, PROTECTED, _protected_text(observed))
         return
     if _writable_hash(observed) != item.observed_full:
         _refuse(item, CHANGED, "the profile changed between the plan and the delete; nothing was deleted")

@@ -15,11 +15,8 @@ def untouched(env):
     assert env.fake.requests == [] and env.proc_calls == [] and env.signed == []
 
 
-@pytest.mark.parametrize("action", ["profiles", "status"])
-@pytest.mark.parametrize("flags", [[], ["--offline"]])
+@pytest.mark.parametrize(("action", "flags"), [("profiles", []), ("status", []), ("status", ["--offline"])])
 def test_an_unlisted_vm_is_refused_before_any_credential_or_transport(env, action, flags):
-    if action == "profiles" and flags:
-        pytest.skip("--offline is a status flag")
     env.fake.vms.add(OTHER)
     env.properties["shelley.signing-key"] = KEY
     code, out, err = env.prj(action, "--vm", OTHER, *flags)
