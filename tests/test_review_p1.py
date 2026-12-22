@@ -1,9 +1,11 @@
 """Review findings P1-a..f, each with a regression test."""
 
+import json
 
+import httpx
 import pytest
 
-from fake import profile_record
+from fake import VM, profile_record
 from prunejuice_shelley import shell
 
 
@@ -102,3 +104,96 @@ def test_a_tag_only_upgrade_with_an_untouched_profile_is_still_ok(env):
     env.run("--write")
     upgrade_tag(env)
     assert env.one()[1]["action"] == "ok" and env.one("--write")[0] == 0 and len(writes(env)) == 1
+
+
+# --- c. redact first, then truncate -------------------------------------------------------------------------------
+
+LONG = "exe0." + "LONGTOKEN-0123456789abcdef" * 20  # 525 characters, longer than any truncation limit
+
+
+def fragments(secret, size=20):
+    return {secret[i : i + size] for i in range(0, len(secret) - size)}
+
+
+@pytest.mark.parametrize("pad", [0, 100, 250, 290, 299])
+def test_a_long_token_in_the_dry_run_error_leaves_no_fragment(env, monkeypatch, pad):
+    monkeypatch.setenv("ZZ_LONG", LONG)
+    env.fake.tokens[VM] = LONG
+    original = env.fake.serve
+
+    def serve(via, method, raw_path, content, content_type):
+        if raw_path == "/api/system-prompt/check":
+            env.fake.requests.append((via, f"{method} {raw_path}"))
+            msg = "x" * pad + LONG
+            return httpx.Response(200, json={"error": {"line": 1, "column": 1, "message": msg}})
+        return original(via, method, raw_path, content, content_type)
+
+    env.fake.serve = serve
+    code, out, err = env.prj("profiles", "--token-ref", "env:ZZ_LONG")
+    text = out + err
+    assert code == 4 or code == 1
+    assert not [f for f in fragments(LONG) if f in text], "a piece of the token reached the output"
+
+
+def test_a_long_token_in_an_api_error_leaves_no_fragment(env, monkeypatch):
+    monkeypatch.setenv("ZZ_LONG", LONG)
+    env.fake.tokens[VM] = LONG
+    env.fake.faults.append(
+        lambda m, p: httpx.Response(403, json={"error": "y" * 190 + LONG}) if p == "/api/tools" else None
+    )
+    code, out, err = env.prj("profiles", "--token-ref", "env:ZZ_LONG")
+    assert code == 3 and not [f for f in fragments(LONG) if f in out + err]
+
+
+def test_the_sink_redacts_the_head_and_the_tail_of_a_long_token_on_their_own():
+    from prunejuice_shelley import output
+
+    redact = output.redactor([LONG])
+    assert not [f for f in fragments(LONG, 30) if f in redact("head " + LONG[:100] + " ... " + LONG[-100:])]
+    assert redact("plain text") == "plain text"
+
+
+# --- d. placeholders in name and enum fields are checked after binding -------------------------------------------
+
+
+def test_a_placeholder_in_thinking_level_name_and_tool_override_binds_then_validates(env):
+    env.properties.update({"site.level": "high", "site.state": "off", "site.who": "bound-name"})
+    env.add(
+        "reviewer",
+        {
+            "name": "{prj:prop.site.who}",
+            "thinking_level": "{prj:prop.site.level}",
+            "tool_overrides": {"bash": "{prj:prop.site.state}"},
+        },
+    )
+    code, item = env.one("--write")
+    assert (code, item["action"], item["name"]) == (0, "create", "bound-name")
+    assert env.fake.profiles["bound-name"]["thinking_level"] == "high"
+    assert env.fake.profiles["bound-name"]["tool_overrides"] == {"bash": "off"}
+
+
+def test_the_offline_check_does_not_reject_a_placeholder_in_those_fields():
+    raw = json.dumps(
+        {"name": "{prj:prop.x}", "thinking_level": "{prj:prop.y}", "tool_overrides": {"bash": "{prj:prop.z}"}}
+    ).encode()
+    assert shell.check(raw) == []
+    assert shell.check(json.dumps({"thinking_level": "extreme"}).encode())  # a plain bad value still fails
+    assert shell.check(json.dumps({"name": "bad name!"}).encode())
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "word"),
+    [
+        ("thinking_level", "extreme", "thinking_level"),
+        ("name", "bad name!", "name"),
+        ("tool_overrides", {"bash": "maybe"}, "bash"),
+    ],
+)
+def test_a_bound_value_that_is_not_valid_is_refused_after_binding(env, field, value, word):
+    env.properties["site.v"] = value if isinstance(value, str) else "maybe"
+    shell_obj = (
+        {field: "{prj:prop.site.v}"} if field != "tool_overrides" else {field: {"bash": "{prj:prop.site.v}"}}
+    )
+    env.add("reviewer", shell_obj)
+    code, item = env.one("--write")
+    assert (code, item["action"]) == (4, "invalid") and word in item["reason"] and env.fake.writes == []

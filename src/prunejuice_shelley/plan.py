@@ -112,11 +112,15 @@ def prepare(view) -> Prepared:
         out.problems = [view.problem]
         return out
     parsed, bad = shell.parse(view.shell)
-    bad = bad or (shell.problems(parsed) if parsed is not None else [])
+    bad = bad or (shell.problems(parsed, bound=False) if parsed is not None else [])
     if bad:
         out.problems = [f"profile-native: {b}" for b in bad]
         return out
-    out.name = parsed.get("name", view.name)
+    try:
+        out.name = view.bind(parsed["name"]) if "name" in parsed else view.name
+    except PrjError as exc:
+        out.problems = [f"{exc.code}: {exc.message}"]
+        return out
     out.protected = out.name in shell.BUILTIN_NAMES
     try:
         out.fields = _bind_value(
@@ -127,6 +131,9 @@ def prepare(view) -> Prepared:
             out.custom = (shell.bind_go(view.bind, before), shell.bind_go(view.bind, after))
     except PrjError as exc:  # core's words: a code and a message that never carry a value
         out.problems = [f"{exc.code}: {exc.message}"]
+        return out
+    if bad := shell.problems({**out.fields, "name": out.name}):  # enums, name and values: on the BOUND shell
+        out.problems = [f"profile-native: {b}" for b in bad]
         return out
     out.instructions = view.instructions
     out.src = view.source_digest

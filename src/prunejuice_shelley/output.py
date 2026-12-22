@@ -22,15 +22,19 @@ from prunejuice.errors import PrjError
 from . import secrets
 
 PLACEHOLDER = "[token]"
+FRAGMENT = 24  # the shortest head or tail of a long token that is redacted on its own
 
 
 def redactor(tokens: Iterable[str]) -> Callable[[str], str]:
     """A function replacing every token (plain and JSON-escaped) in text; identity when there are none."""
-    forms = sorted(
-        {f for t in tokens if len(t) >= secrets.MIN_TOKEN for f in (t, json.dumps(t)[1:-1])},
-        key=len,
-        reverse=True,
-    )
+    forms = set()
+    for token in tokens:
+        if len(token) < secrets.MIN_TOKEN:
+            continue
+        forms |= {token, json.dumps(token)[1:-1]}
+        if len(token) >= 2 * FRAGMENT:  # a token cut by a limit elsewhere leaves its head or its tail
+            forms |= {token[:FRAGMENT], token[-FRAGMENT:]}
+    forms = sorted(forms, key=len, reverse=True)
 
     def redact(text: str) -> str:
         for form in forms:

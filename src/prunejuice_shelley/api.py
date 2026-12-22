@@ -157,11 +157,14 @@ class Client:
             message = str(body.get("error") or body.get("message") or "")
         except (ValueError, AttributeError):
             message = ""
-        if self._token:
-            message = message.replace(self._token, "[token]")
+        message = self.scrub(message)
         where = path.split("?")[0]
         detail = f": {message[:200]}" if message else ""
         return ApiError(f"{method} {where} failed: HTTP {status}{detail}", status=status)
+
+    def scrub(self, text: str) -> str:
+        """Server text with the token replaced, BEFORE any truncation (a cut token is a fragment)."""
+        return text.replace(self._token, "[token]") if self._token else text
 
     def _json(self, content: bytes, what: str):
         try:
@@ -217,9 +220,9 @@ class Client:
             return None
         if isinstance(error, dict):
             where = ", ".join(f"{k} {error[k]}" for k in ("line", "column") if isinstance(error.get(k), int))
-            text = str(error.get("message", ""))[:300]
+            text = self.scrub(str(error.get("message", "")))[:300]
             return f"{where}: {text}" if where else text
-        return str(error)[:300]
+        return self.scrub(str(error))[:300]
 
     # --- writes ---
     def create(self, body: dict) -> None:

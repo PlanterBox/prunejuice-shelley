@@ -62,9 +62,16 @@ def parse(data: bytes) -> tuple[dict | None, list[str]]:
     return shell, []
 
 
-def problems(shell: Mapping, known_tools: set[str] | None = None) -> list[str]:
-    """Offline problems with a parsed shell: field set, types, enums, the slot rule, tool names."""
+def problems(shell: Mapping, known_tools: set[str] | None = None, *, bound: bool = True) -> list[str]:
+    """Offline problems with a parsed shell: field set, types, enums, the slot rule, tool names.
+
+    With `bound=False` the shell still has `{prj:...}` placeholders: the structural checks run on the raw
+    values, and a name, enum or on|off value that holds a placeholder waits for the BOUND check."""
     out: list[str] = []
+
+    def later(value) -> bool:
+        return not bound and isinstance(value, str) and "{prj:" in value
+
     for key in shell:
         if key in READ_ONLY:
             out.append(f"{key}: read-only in Shelley (saving it is a 400); remove it")
@@ -78,10 +85,11 @@ def problems(shell: Mapping, known_tools: set[str] | None = None) -> list[str]:
             out.append(f"{key}: must be a non-negative integer")
         elif key in _BOOL and type(value) is not bool:
             out.append(f"{key}: must be true or false")
-    if isinstance(shell.get("name"), str) and not NAME_RE.fullmatch(shell["name"]):
+    name = shell.get("name")
+    if isinstance(name, str) and not later(name) and not NAME_RE.fullmatch(name):
         out.append("name: must be 1-64 characters of letters, digits, '.', '_' or '-'")
     level = shell.get("thinking_level")
-    if isinstance(level, str) and level and level not in THINKING:
+    if isinstance(level, str) and level and not later(level) and level not in THINKING:
         out.append(f"thinking_level: must be one of {', '.join(THINKING)} (or empty)")
     elif "thinking_level" in shell and not isinstance(level, str):
         out.append("thinking_level: must be a string")
@@ -91,6 +99,8 @@ def problems(shell: Mapping, known_tools: set[str] | None = None) -> list[str]:
             out.append("tool_overrides: must be an object of tool name to on|off")
         else:
             for tool, setting in sorted(overrides.items()):
+                if later(setting):
+                    continue
                 if setting not in ("on", "off"):
                     out.append(f"tool_overrides.{tool}: must be 'on' or 'off'")
                 elif known_tools is not None and tool not in known_tools:
@@ -206,7 +216,7 @@ def check(data: bytes, known_tools: set[str] | None = None) -> list[str]:
     shell, bad = parse(data)
     if shell is None:
         return bad
-    return problems(shell, known_tools if known_tools is not None else cached_tools())
+    return problems(shell, known_tools if known_tools is not None else cached_tools(), bound=False)
 
 
 def walk(value, keys: bool = False):
