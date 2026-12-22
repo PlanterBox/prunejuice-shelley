@@ -199,3 +199,35 @@ def test_the_ledger_holds_hashes_and_ids_never_text(env):
         "written_at",
     } <= set(entry)
     assert path.parent.parts[-3:] == ("receipts", "profile", "shelley")
+
+
+def test_adopt_decisions_record_ownership_including_force_over_identical_content(env):
+    """Core answers `adopt` (not `ok`) for identical content with no ledger entry, with --adopt or --force."""
+    for flags in (["--adopt"], ["--force"], ["--force", "--adopt"]):
+        env.run("--write")
+        for f in env.ledger_files():
+            f.unlink()  # the live profile is identical, prj has no record
+        writes = len(env.fake.writes)
+        code, item = env.one("--write", *flags)
+        assert (code, item["action"]) == (0, "adopt"), flags
+        assert len(env.fake.writes) == writes, "adopting writes nothing"
+        assert len(env.ledger_files()) == 1, flags
+        assert env.one()[1]["action"] == "ok"
+        env.fake.profiles.pop("reviewer")
+        for f in env.ledger_files():
+            f.unlink()
+
+
+def test_a_stale_ledger_entry_over_identical_live_content_is_refreshed_under_force(env):
+    env.run("--write")
+    (path,) = env.ledger_files()
+    import json
+
+    entry = json.loads(path.read_text())
+    entry["managed_sha256"] = (
+        "0" * 64
+    )  # a ledger that no longer matches what is live (which equals the desire)
+    path.write_text(json.dumps(entry))
+    assert env.one()[1]["reason"] == "modified-target"
+    assert env.one("--write", "--force")[1]["action"] == "adopt"
+    assert env.one()[1]["action"] == "ok"

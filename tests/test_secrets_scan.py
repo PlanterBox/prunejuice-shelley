@@ -1,5 +1,6 @@
 """Secrets are scanned in the PARSED, BOUND values of a shell and in the composed prompt, not its source text."""
 
+import hashlib
 import json
 
 import pytest
@@ -71,3 +72,60 @@ def test_core_scan_secrets_is_used_and_returns_reasons_not_values():
     with pytest.raises(TypeError):
         core.scan_secrets([1])
     assert VM
+
+
+# --- the marker exclusion is narrow --------------------------------------------------------------------------------
+
+HEX = hashlib.sha256(
+    b"digest"
+).hexdigest()  # 64 hex digits of real entropy: core flags it wherever it is scanned
+
+
+def mk(base=HEX, src=HEX, tag="v1", commit="abc1234", team="acme", profile="reviewer"):
+    return f"{{{{- /* prj:managed team={team} profile={profile} base={base} tag={tag} commit={commit} src={src} */ -}}}}"
+
+
+def flagged(prompt):
+    return bool(core.scan_secrets(shell.scannable({"name": "x", "system_prompt": prompt})))
+
+
+def test_the_real_marker_digests_are_not_flagged():
+    assert core.scan_secrets([HEX])  # the premise: this hex IS flagged on its own
+    assert not flagged(mk() + "Default text.\n\nInstructions.")
+    assert not flagged(mk(base="none") + "text")
+
+
+def test_only_the_two_digests_of_the_leading_marker_are_skipped():
+    assert [s for s in shell.scannable({"system_prompt": mk() + "x"}) if HEX[:12] in s] == []
+    assert any("prj:managed team=acme" in s for s in shell.scannable({"system_prompt": mk() + "x"}))
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "intro " + mk() + " text",  # not at the very start
+        mk() + "\n" + mk(),  # a second marker
+        mk() + "Instructions with a digest " + HEX,  # hex elsewhere
+        mk(src=TOKEN_SHAPE) + "x",  # a secret in the src field
+        mk(base="not-hex" + "0" * 57) + "x",  # a non-hex base
+        mk(tag=TOKEN_SHAPE) + "x",  # a secret in the tag
+        mk(commit=TOKEN_SHAPE) + "x",  # a secret in the commit
+        mk(team=TOKEN_SHAPE.lower()) + "x",  # a secret in the team
+        mk(base=HEX[:63]) + "x",  # a short digest
+        mk().replace("prj:managed", "prj:managed extra=" + HEX) + "x",  # a field the marker does not have
+        mk() + " " + TOKEN_SHAPE,  # a secret after a real marker
+    ],
+)
+def test_anything_else_marker_shaped_is_scanned(prompt):
+    assert flagged(prompt)
+
+
+def test_the_published_body_scan_uses_the_same_narrow_rule(env):
+    """A marker-shaped line with a digest inside the INSTRUCTIONS is a secret-shaped hex and is refused."""
+    env.add("reviewer", instructions="Note the digest " + HEX + " for later.")
+    code, item = env.one("--write")
+    assert code == 4 and "secret" in (item["reason"] + item.get("detail", "")) and env.fake.writes == []
+
+
+def test_a_normal_write_still_passes_the_scan_with_its_own_marker(env):
+    assert env.run("--write")[0] == 0 and env.live["system_prompt"].startswith("{{- /* prj:managed")

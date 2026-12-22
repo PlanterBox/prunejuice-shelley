@@ -158,8 +158,8 @@ processes, and fails if an httpx client is built without a mock transport. Fixtu
 
 ## Developing
 
-The suite passes (247 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `6136a81`
-(ADR-040 phases A-B, including the ledger's `managed_fields`), through the path source in `pyproject.toml`.
+The suite passes (343 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `7ab9d22`
+(ADR-040 phases A-B and the review fixes: `managed_fields`, `Format.strings`, `scan_secrets`), through the path source in `pyproject.toml`.
 Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
 
 ## Adding an action

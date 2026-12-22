@@ -233,15 +233,25 @@ def walk(value, keys: bool = False):
             yield from walk(item, keys)
 
 
+# The marker prj itself writes, strictly shaped: the two digests are exactly 64 lowercase hex digits.
+LEADING_MARKER_RE = re.compile(
+    r"\A(?P<head>\{\{- /\* prj:managed team=[a-z0-9-]+ profile=[a-z0-9-]+ base=)(?P<base>[0-9a-f]{64}|none)"
+    r"(?P<mid> tag=[A-Za-z0-9._-]+ commit=[A-Za-z0-9._-]+ src=)(?P<src>[0-9a-f]{64})(?P<tail> \*/ -\}\})"
+)
+
+
 def scannable(body: dict) -> list[str]:
-    """Every string of a body about to be sent, for the secret scan. The marker is prj's own label: its
-    digests are hex by design and are not scanned."""
-    plain = (
-        {**body, "system_prompt": MARKER_RE.sub("", body["system_prompt"], count=1)}
-        if isinstance(body.get("system_prompt"), str)
-        else body
-    )
-    return list(walk(plain, keys=True))
+    """Every string of a body about to be sent, for the secret scan. Exactly one thing is left out: the two
+    64-digit hex digests (`base`, `src`) of the strictly shaped marker at the very START of `system_prompt`,
+    which are hex by design. The rest of the marker, and any other text (a second marker, a marker-shaped
+    line in the instructions, hex anywhere else), is scanned like everything else."""
+    prompt = body.get("system_prompt")
+    if not isinstance(prompt, str):
+        return list(walk(body, keys=True))
+    match = LEADING_MARKER_RE.match(prompt)
+    if match:
+        prompt = match["head"] + match["mid"] + match["tail"] + prompt[match.end() :]
+    return list(walk({**body, "system_prompt": prompt}, keys=True))
 
 
 def strings(data: bytes) -> list[str]:
