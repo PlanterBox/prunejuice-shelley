@@ -145,6 +145,12 @@ are checked, and the `X-Shelley-Request` header and the token are required. The 
 processes, and fails if an httpx client is built without a mock transport. Fixtures use synthetic VM names
 (`zz-test-vm`). Run anything that calls `prj` with `PRJ_STATE_DIR=$(mktemp -d)`.
 
+## Developing
+
+The suite passes (247 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `6136a81`
+(ADR-040 phases A-B, including the ledger's `managed_fields`), through the path source in `pyproject.toml`.
+Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
+
 ## Adding an action
 
 Add `configure_<name>` / `run_<name>` to `commands.py` and one `_action(registry, "<name>", ...)` line in
