@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from prunejuice.errors import PrjError
 
-from . import core, shell, state
+from . import api, core, shell, state
 from .api import ApiError, Client
 
 # What an item says. Refusals are action "REFUSE" with the reason; "invalid" is a profile that cannot be
@@ -103,6 +103,13 @@ class VmReport:
     target: str = ""  # where the requests go (host), for the plan's account of what leaves
 
 
+def _secret_problem(strings) -> str | None:
+    """A reason only (never a value or a key) when any string looks like a secret."""
+    if reasons := core.scan_secrets(list(strings)):
+        return f"profile-looks-secret: {len(reasons)} value(s) {reasons[0]}; nothing was sent"
+    return None
+
+
 # --- preparing the team's profiles (independent of the VM) --------------------------------------------
 
 
@@ -117,12 +124,22 @@ def _bind_value(view, value):
 
 
 def prepare(view) -> Prepared:
+    out = _prepare(view)
+    if out.problems:
+        out.name = view.name  # a refused profile never echoes a name taken from its (bound) shell
+    return out
+
+
+def _prepare(view) -> Prepared:
     """Ready one core `ProfileView`: parse and check its shell, bind every string value."""
     out = Prepared(profile=view.name, name=view.name)
     if not view.ok:
         out.problems = [view.problem]
         return out
     parsed, bad = shell.parse(view.shell)
+    if parsed is not None and (why := _secret_problem(shell.walk(parsed, keys=True))):
+        out.problems = [why]  # before any diagnostic that could echo a key or a value
+        return out
     bad = bad or (shell.problems(parsed, bound=False) if parsed is not None else [])
     if bad:
         out.problems = [f"profile-native: {b}" for b in bad]
@@ -142,6 +159,9 @@ def prepare(view) -> Prepared:
             out.custom = (shell.bind_go(view.bind, before), shell.bind_go(view.bind, after))
     except PrjError as exc:  # core's words: a code and a message that never carry a value
         out.problems = [f"{exc.code}: {exc.message}"]
+        return out
+    if why := _secret_problem(shell.walk({**out.fields, "name": out.name, "custom": out.custom}, keys=True)):
+        out.problems = [why]
         return out
     if bad := shell.problems({**out.fields, "name": out.name}):  # enums, name and values: on the BOUND shell
         out.problems = [f"profile-native: {b}" for b in bad]
@@ -233,24 +253,23 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             src=p.src,
             custom=p.custom,
         )
+        desired = {**p.fields, "name": p.name, "system_prompt": prompt}
+        if why := _secret_problem(shell.scannable(desired)):  # BEFORE the dry run carries any of it
+            report.items.append(_invalid(vm, p, why))
+            continue
+        sent = len(api.encode({"template": prompt}))  # the serialized dry-run request
         if (error := client.check_template(prompt)) is not None:
             where = "at " if error.startswith("line ") else ""
-            report.items.append(
-                _invalid(vm, p, f"Shelley's dry run refuses the composed prompt {where}{error}")
-            )
-            continue
-        desired = {**p.fields, "name": p.name, "system_prompt": prompt}
-        if reasons := core.scan_secrets(shell.scannable(desired)):
-            report.items.append(
-                _invalid(vm, p, f"profile-looks-secret: {len(reasons)} bound value(s) {reasons[0]}")
-            )
+            refused = _invalid(vm, p, f"Shelley's dry run refuses the composed prompt {where}{error}")
+            refused.check_bytes, refused.variables = sent, p.variables  # what WAS sent, though refused
+            report.items.append(refused)
             continue
         item = Item(
             vm,
             p.profile,
             p.name,
             "",
-            check_bytes=len(prompt.encode()),
+            check_bytes=sent,
             variables=p.variables,
             desired=desired,
             desired_hash=shell.managed_sha256(desired, _keys(p)),
@@ -360,7 +379,7 @@ def _absorb_upgrade(ctx, item: Item, p: Prepared, observed, default, base: str, 
     desired = {**item.desired, "system_prompt": prompt}
     if shell.managed_sha256(desired, set(desired)) != item.entry.managed_sha256:
         return
-    item.action, item.desired, item.check_bytes = OK, desired, len(prompt.encode())
+    item.action, item.desired, item.check_bytes = OK, desired, len(api.encode({"template": prompt}))
     item.desired_hash = item.entry.managed_sha256
     item.reason = f"Shelley {build['tag']}; recorded {marker['tag']}"
     item.change = ""

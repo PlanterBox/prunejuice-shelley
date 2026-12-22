@@ -33,6 +33,11 @@ class ApiError(Exception):
         self.status = status
 
 
+def encode(payload) -> bytes:
+    """The serialized request body, exactly as it is sent (and as the plan counts it)."""
+    return json.dumps(payload, ensure_ascii=False).encode()
+
+
 def _token_safe(value: str, length: int) -> str:
     """Text from the server that goes into the marker: short, no whitespace or comment terminators."""
     return "".join(c for c in value[:length] if c.isalnum() or c in "._-") or "unknown"
@@ -132,7 +137,7 @@ class Client:
         self._t.close()
 
     def _send(self, method: str, path: str, payload=None, *, retry: bool = False):
-        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
+        body = None if payload is None else encode(payload)
         attempts = ATTEMPTS if retry else 1
         for attempt in range(attempts):
             last = attempt == attempts - 1

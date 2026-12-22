@@ -270,9 +270,12 @@ def run_token(ns, ctx) -> int:
         print(f"prj: shelley: {exc}", file=sys.stderr)
         return exc.code
     command = " ".join(secrets.mint_argv(ns.vm))
-    if ns.signing_key:
-        sign = " ".join(signing.sign_argv(ns.signing_key, ns.vm))
-        result = {"vm": ns.vm, "mode": "signing", "key": ns.signing_key, "command": sign, "written": False}
+    key = ns.signing_key or signing_key(
+        ctx
+    )  # the effective mode: the flag, else the TEAM's shelley.signing-key
+    if key:
+        sign = " ".join(signing.sign_argv(key, ns.vm))
+        result = {"vm": ns.vm, "mode": "signing", "key": key, "command": sign, "written": False}
         if ns.json:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:

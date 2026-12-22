@@ -111,9 +111,9 @@ until `--force`.
   action (`profiles`, `status`, `token`) checks `--vm`/`<vm>` against it before a credential is read or signed
   and before any transport exists. `token` is a team action for that reason (`--team`/cwd).
 - **What leaves the machine** is stated per target in the plan: the host, the bytes of the full body a save
-  would send, the bytes sent to the remote dry run (`POST /api/system-prompt/check`, which runs for every valid
-  profile), and the names (never values) of the variables bound.
-- **Secrets** are scanned in the parsed, bound string values (`Format.strings` and core's `scan_secrets`) and in
+  would send, the bytes of the serialized request sent to the remote dry run (`POST /api/system-prompt/check`, which runs for
+  every valid profile and is reported even when Shelley refuses the prompt), and the names (never values) of the variables bound.
+- **Secrets** are scanned, keys and values, before any request that carries shell data (the remote dry run included) and before any diagnostic that could echo them; a refusal gives the reason only. They are scanned in the parsed, bound string values (`Format.strings` and core's `scan_secrets`) and in
   the body right before it is sent; the marker's digests are not scanned.
 
 - **Local signing is the default when `shelley.signing-key` is set: prj stores no token.** Per run it signs
@@ -124,7 +124,7 @@ until `--force`.
   account (`ssh exe.dev ssh-key add`; a dedicated key means one revocation kills every token it signed); prj cannot
   check that. Docs: https://exe.dev/docs/https-api-local-key.md,
   https://exe.dev/docs/https-api.md#granular-permissions. **Not yet verified against a live VM** (P-SHELLEY).
-  An explicit `--token-ref` wins over the key. `token <vm> --write` does nothing in signing mode but explain.
+  An explicit `--token-ref` wins over the key. `token <vm> --write` does nothing in signing mode (the team's `shelley.signing-key` or `--signing-key`) but explain: no ssh, no Keychain write.
 - **Keychain fallback** (only when `shelley.signing-key` is unset): the token is root-equivalent on the VM (port 9999 reaches the Shelley service). It is a `secret-ref`
   only: `keychain:prj-shelley/<vm>` by default, or `--token-ref env:NAME | keychain:svc/acct | op://...`. A
   value where a reference belongs is refused and not echoed. The token is never printed, logged, put in the
