@@ -5,7 +5,8 @@ import json
 import httpx
 import pytest
 
-from fake import VM, profile_record
+from conftest import SHELL
+from fake import VM, ZERO, profile_record
 from prunejuice_shelley import shell
 
 
@@ -197,3 +198,81 @@ def test_a_bound_value_that_is_not_valid_is_refused_after_binding(env, field, va
     env.add("reviewer", shell_obj)
     code, item = env.one("--write")
     assert (code, item["action"]) == (4, "invalid") and word in item["reason"] and env.fake.writes == []
+
+
+# --- e. schema drift: an unknown live field; verification of the whole body ---------------------------------------
+
+
+def test_a_live_field_this_plugin_does_not_know_refuses_the_save_and_names_it(env):
+    env.run("--write")
+    env.fake.profiles["reviewer"]["audit_mode"] = "strict"  # a field a newer Shelley added
+    env.add("reviewer", SHELL, instructions="New prose.")
+    code, item = env.one("--write")
+    assert (code, item["action"], item["reason"]) == (4, "REFUSE", "unknown-live-field")
+    assert "audit_mode" in item["detail"]
+    assert "REFUSE unknown-live-field audit_mode" in env.run()[1]
+    assert [w for w in writes(env) if w[0] == "PUT"] == [] and env.fake.profiles["reviewer"][
+        "audit_mode"
+    ] == "strict"
+
+
+@pytest.mark.parametrize("flags", [["--force"], ["--adopt"], ["--force", "--adopt"]])
+def test_no_flag_overrides_an_unknown_live_field(env, flags):
+    env.run("--write")
+    env.fake.profiles["reviewer"]["audit_mode"] = "strict"
+    env.fake.ui_edit("reviewer", thinking_level="low")
+    assert env.one("--write", *flags)[1]["reason"] == "unknown-live-field"
+
+
+def test_an_unknown_field_that_appears_between_the_plan_and_the_write_stops_the_save(env):
+    env.run("--write")
+    env.add("reviewer", SHELL, instructions="New prose.")
+    gets = []
+
+    def drift(method, path, fake):
+        if (method, path) == ("GET", "/api/profiles"):
+            gets.append(1)
+            if len(gets) == 2:
+                fake.profiles["reviewer"]["audit_mode"] = "strict"
+
+    env.fake.before.append(drift)
+    code, item = env.one("--write")
+    assert (code, item["reason"]) == (4, "unknown-live-field")
+    assert [w for w in writes(env) if w[0] == "PUT"] == []
+
+
+def test_the_known_read_only_fields_are_not_drift(env):
+    env.run("--write")
+    assert set(env.live) <= set(ZERO) | {"builtin", "default", "user_edited", "project"}
+    assert env.one()[1]["action"] == "ok"
+
+
+def test_the_whole_saved_body_is_verified_not_only_the_managed_fields(env):
+    env.run("--write")
+    env.add("reviewer", SHELL, instructions="New prose.")
+    puts = []
+
+    def clobber(method, path, fake):
+        if method == "PUT":
+            puts.append(1)
+        elif puts and (method, path) == ("GET", "/api/profiles"):
+            fake.profiles["reviewer"]["compact_nudge_tokens"] = 1  # not managed, but part of what was sent
+
+    env.fake.before.append(clobber)
+    code, item = env.one("--write")
+    assert (code, item["action"], item["reason"]) == (3, "error", "verify")
+    assert "compact_nudge_tokens" in item["detail"]
+
+
+def test_a_create_is_verified_on_every_field_that_was_sent(env):
+    posted = []
+
+    def clobber(method, path, fake):
+        if (method, path) == ("POST", "/api/profiles"):
+            posted.append(1)
+        elif posted and (method, path) == ("GET", "/api/profiles"):
+            fake.profiles["reviewer"]["model"] = "other"
+
+    env.fake.before.append(clobber)
+    code, item = env.one("--write")
+    assert (code, item["reason"]) == (3, "verify") and env.ledger_files() == []

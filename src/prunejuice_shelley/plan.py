@@ -22,6 +22,7 @@ MISSING, ORPHAN, DELETE, FORGET = "missing", "orphan", "delete", "forget"
 REFUSE, INVALID, ERROR = "REFUSE", "invalid", "error"
 CHANGED = "changed-since-plan"
 PROTECTED = "protected-target"
+DRIFT = "unknown-live-field"
 PROTECTED_FLAGS = ("builtin", "default", "project")
 MODIFIED, UNOWNED, RENAMED = "modified-target", "unowned-target", "renamed-target"
 
@@ -69,7 +70,7 @@ class Item:
 
     def label(self) -> str:
         if self.action == REFUSE:
-            return f"{REFUSE} {self.reason}"
+            return f"{REFUSE} {self.reason}" + (f" {self.detail}" if self.reason == DRIFT else "")
         return f"{self.action} ({self.reason})" if self.reason else self.action
 
     def public(self) -> dict:
@@ -142,6 +143,12 @@ def prepare(view) -> Prepared:
 
 
 # --- planning one VM ----------------------------------------------------------------------------------
+
+
+def unknown_fields(live: dict | None) -> list[str]:
+    """Live fields this plugin does not know (Shelley schema drift): a full replace would drop them."""
+    known = set(shell.WRITABLE) | set(shell.READ_ONLY)
+    return sorted(k for k in live if k not in known) if live is not None else []
 
 
 def protected(live: dict | None) -> bool:
@@ -260,6 +267,9 @@ def _decide_item(
     observed = by_name.get(p.name)
     if protected(observed):
         item.action, item.reason, item.detail = REFUSE, PROTECTED, _protected_text(observed)
+        return
+    if unknown := unknown_fields(observed):
+        item.action, item.reason, item.detail = REFUSE, DRIFT, ", ".join(unknown)
         return
     keys = _keys(p)
     # An entry's hash covers the fields prj set THEN: compare the live object over those, so a shell that
@@ -409,6 +419,9 @@ def _save(ctx, client: Client, item: Item) -> None:
     if current is None and (twin := _twin(ctx, item, fresh)) is not None:
         _refuse(item, RENAMED, f"found under the name {twin!r}; rename it back or delete it, then run again")
         return
+    if unknown := unknown_fields(current):
+        _refuse(item, DRIFT, ", ".join(unknown))
+        return
     if (_writable_hash(current) if current is not None else None) != item.observed_full:
         _refuse(item, CHANGED, "the profile changed between the plan and the write; nothing was written")
         return
@@ -431,11 +444,11 @@ def _save(ctx, client: Client, item: Item) -> None:
     else:
         client.update(item.name, body)
     after = _live_by_name(client).get(item.name)
-    if after is None or shell.managed_sha256(after, set(item.desired)) != item.desired_hash:
-        item.action, item.reason, item.detail = (
-            ERROR,
-            "verify",
-            "the saved profile does not read back as written",
+    differs = sorted(k for k in body if after is None or after.get(k) != body[k])
+    if after is None or differs or shell.managed_sha256(after, set(item.desired)) != item.desired_hash:
+        item.action, item.reason = ERROR, "verify"
+        item.detail = "the saved profile does not read back as sent" + (
+            f": {', '.join(differs)}" if differs else ""
         )
         return
     _record(ctx, item, after)
