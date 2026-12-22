@@ -25,6 +25,12 @@ def _vm_check(value: object) -> str | None:
     return None
 
 
+def _key_check(value: object) -> str | None:
+    from . import signing
+
+    return signing.key_problem(value)
+
+
 @hookimpl
 def property_keys():
     return [
@@ -35,7 +41,16 @@ def property_keys():
             list=True,
             check=_vm_check,
             example="my-vm",
-        )
+        ),
+        PropSpec(
+            "shelley.signing-key",
+            "SSH PUBLIC key file registered on your exe.dev account: prj signs a 5-minute token per run with "
+            "it (through ssh-agent) and stores no token. Unset: a Keychain token is used",
+            scope="team",
+            kind="path",
+            check=_key_check,
+            example="~/.ssh/prj-shelley.pub",
+        ),
     ]
 
 

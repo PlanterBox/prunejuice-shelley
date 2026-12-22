@@ -6,13 +6,13 @@ Reads only: GET profiles and the Default template per VM (skipped with `--offlin
 
 from __future__ import annotations
 
-from . import core, secrets, shell, state
+from . import core, shell
 from .api import ApiError, Client
 from .errors import Failure
 
 
-def vm_status(ctx, vm: str, client: Client | None, ref: str) -> dict:
-    out: dict = {"vm": vm, "token_ref": ref, "profiles": [], "findings": []}
+def vm_status(ctx, vm: str, client: Client | None, ref: str, mode: str = "") -> dict:
+    out: dict = {"vm": vm, "token_ref": ref, "token_mode": mode, "profiles": [], "findings": []}
     entries = core.entries(ctx, vm)
     if client is None:
         out["profiles"] = [{"profile": e.profile, "name": e.name, "state": "recorded"} for e in entries]
@@ -20,6 +20,7 @@ def vm_status(ctx, vm: str, client: Client | None, ref: str) -> dict:
     try:
         live = {p["name"]: p for p in client.profiles()}
         default = client.default_template()
+        build = client.version()
     except ApiError as exc:
         out["error"] = str(exc)
         return out
@@ -30,20 +31,21 @@ def vm_status(ctx, vm: str, client: Client | None, ref: str) -> dict:
         if profile is None:
             item["state"] = "missing"
         else:
-            fields = state.managed_fields(vm, ctx.team, entry.profile)
-            if fields is None:
+            fields = entry.managed_fields
+            if not fields:
                 item["state"] = "unverified"  # the record of which fields prj set is gone
             else:
                 same = shell.managed_sha256(profile, fields) == entry.managed_sha256
                 item["state"] = "ok" if same else "modified"
             marker = shell.marker_of(profile)
             if marker and marker["base"] not in ("none", base):
+                old = marker["tag"] if marker["tag"] not in ("none", "unknown") else "an earlier build"
                 out["findings"].append(
                     {
                         "code": "shelley-base-changed",
                         "profile": entry.profile,
-                        "message": "Shelley's Default changed since this profile was written; "
-                        f"run `prj shelley profiles --team {ctx.team} --write`",
+                        "message": f"Shelley upgraded {old} \u2192 {build['tag']}; its Default changed since "
+                        f"this profile was written; run `prj shelley profiles --team {ctx.team} --write`",
                     }
                 )
         out["profiles"].append(item)
@@ -53,7 +55,7 @@ def vm_status(ctx, vm: str, client: Client | None, ref: str) -> dict:
 def render(result: dict) -> str:
     lines = [f"team:        {result['team']}"]
     for vm in result["vms"]:
-        lines.append(f"vm:          {vm['vm']}  (token: {vm['token_ref']})")
+        lines.append(f"vm:          {vm['vm']}  (token {vm['token_mode']}: {vm['token_ref']})")
         if vm.get("error"):
             lines.append(f"  problem:   {vm['error']}")
         for p in vm["profiles"]:
@@ -66,25 +68,32 @@ def render(result: dict) -> str:
     return "\n".join(lines)
 
 
-def build(ns, ctx, open_client) -> dict:
+def build(ns, ctx, open_client, token_mode) -> dict:
     problems: list[str] = []
     vms = list(ns.vm) if ns.vm else _property_vms(ctx)
     if not vms:
         problems.append("no VM: set the team property shelley.vms or pass --vm")
     result: dict = {"team": ctx.team, "vms": [], "problems": problems}
     for vm in vms:
-        ref = ns.token_ref or secrets.default_ref(vm)
+        mode, ref = token_mode(ns, ctx, vm)
         client = None
         if not ns.offline:
             try:
-                client = open_client(ns, vm)
+                client = open_client(ns, vm, ctx)
             except Failure as exc:
                 result["vms"].append(
-                    {"vm": vm, "token_ref": ref, "profiles": [], "findings": [], "error": str(exc)}
+                    {
+                        "vm": vm,
+                        "token_ref": ref,
+                        "token_mode": mode,
+                        "profiles": [],
+                        "findings": [],
+                        "error": str(exc),
+                    }
                 )
                 continue
         try:
-            result["vms"].append(vm_status(ctx, vm, client, ref))
+            result["vms"].append(vm_status(ctx, vm, client, ref, mode))
         finally:
             if client is not None:
                 client.close()

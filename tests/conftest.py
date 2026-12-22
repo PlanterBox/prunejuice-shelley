@@ -12,6 +12,10 @@ from prunejuice.testing.plugins import FakeEP, install
 from prunejuice_shelley import commands, proc, shell
 
 KEYCHAIN_ARGV = ["security", "find-generic-password", "-s", "prj-shelley", "-a", VM, "-w"]
+# The body has `+`, `/` and `=` so the b64url mapping is visible in the token.
+SIG_LINES = ["U1NIU0lHAAAAAQAAADMAAAALc3NoLWVk+/MjU1MTkAAAAg", "SENTINELSIGNATUREBODY+/abc==", "ZZ+/9=="]
+SIGNATURE_ARMOR = "-----BEGIN SSH SIGNATURE-----\n" + "\n".join(SIG_LINES) + "\n-----END SSH SIGNATURE-----\n"
+KEY = "/tmp/zz-prj-shelley.pub"
 INSTRUCTIONS = "Review the change.\nReport findings; never edit.\nUse {{braces}} literally."
 SHELL = {"model": "", "thinking_level": "high", "tool_overrides": {"bash": "on", "browser": "off"}}
 
@@ -60,6 +64,8 @@ class Env:
         self.minted: list[str] = []
         self.proc_calls: list[list[str]] = []
         self.sleeps: list[float] = []
+        self.signed: list = []
+        self.sign_fails = False
         self.mint_output = TOKEN + "\n"
         self.add("reviewer")
 
@@ -117,6 +123,11 @@ class Env:
             assert argv[3:] == ["generate-api-key", f"--vm={VM}", "--ports=9999", "--label=prj"]
             self.minted.append(VM)
             return subprocess.CompletedProcess(argv, 0, self.mint_output.encode(), b"")
+        if argv[:4] == ["ssh-keygen", "-Y", "sign", "-f"]:
+            self.signed.append((argv, input))
+            if self.sign_fails:
+                return subprocess.CompletedProcess(argv, 255, b"", b"Couldn't load key")
+            return subprocess.CompletedProcess(argv, 0, SIGNATURE_ARMOR.encode(), b"")
         if argv[0] == "ssh":
             return self.fake.ssh(argv, input)
         pytest.fail(f"unexpected process: {argv}")
@@ -191,5 +202,9 @@ def composed(env_, default=None, name="reviewer", instructions=None, src=None):
         else src
     )
     base = shell.sha256(default)
-    marker = f"{{{{- /* prj:managed team=acme profile={name} base={base} src={live_src} */ -}}}}"
+    v = env_.fake.version
+    marker = (
+        f"{{{{- /* prj:managed team=acme profile={name} base={base} tag={v['tag']} commit={v['commit'][:7]} "
+        f"src={live_src} */ -}}}}"
+    )
     return marker + default.rstrip("\n") + "\n\n" + instructions.replace("{{", '{{"{{"}}')

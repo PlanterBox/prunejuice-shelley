@@ -7,11 +7,13 @@ is a violation that fails the test. Reachable two ways: as an httpx handler for
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
 import shlex
 import subprocess
+import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
@@ -57,20 +59,21 @@ DEFAULT_TEMPLATE = (
 )  # fmt: skip
 
 
-def template_error(src: str) -> str | None:
-    """What Shelley's save-time check would say about a Go template (syntax, blocks, known variables)."""
+def template_error(src: str) -> tuple[int, int, str] | None:
+    """What Shelley's save-time check says about a Go template: (line, column, message) or None."""
     pos, stack = 0, []
     while (start := src.find("{{", pos)) >= 0:
         line = src.count("\n", 0, start) + 1
+        col = start - (src.rfind("\n", 0, start) + 1) + 1
         end = src.find("}}", start + 2)
         if end < 0:
-            return f"line {line}: unclosed action"
+            return line, col, "unclosed action"
         pos = end + 2
         body = re.sub(r"^-\s", "", src[start + 2 : end].strip())
         body = re.sub(r"\s-$", "", body).strip()
         if body.startswith("/*"):
             if not body.endswith("*/"):
-                return f"line {line}: unclosed comment"
+                return line, col, "unclosed comment"
             continue
         words = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', body)
         head = words[0] if words else ""
@@ -78,18 +81,18 @@ def template_error(src: str) -> str | None:
             stack.append(head)
         elif head == "else":
             if not stack:
-                return f"line {line}: unexpected {{{{else}}}}"
+                return line, col, "unexpected {{else}}"
         elif head == "end":
             if not stack:
-                return f"line {line}: unexpected {{{{end}}}}"
+                return line, col, "unexpected {{end}}"
             stack.pop()
         elif head in ("template", "define", "block"):
-            return f'line {line}: template "default" not defined'
+            return line, col, 'template "default" not defined'
         for word in words:
             ref = word[2:] if word.startswith("$.") else word if word.startswith(".") else None
             if ref is not None and ref.lstrip(".") and ref.lstrip(".").split(".")[0] not in VARIABLE_ROOTS:
-                return f"line {line}: unknown variable .{ref.lstrip('.').split('.')[0]}"
-    return "unexpected EOF" if stack else None
+                return line, col, f"unknown variable .{ref.lstrip('.').split('.')[0]}"
+    return (src.count("\n") + 1, 1, "unexpected EOF") if stack else None
 
 
 def profile_record(**fields) -> dict:
@@ -108,10 +111,20 @@ class FakeShelley:
     def __init__(self, vms=(VM,)):
         self.vms = set(vms)
         self.tokens = {vm: TOKEN for vm in vms}
+        self.accept_signed = True
+        self.now = time.time
+        self.signed_seen: list = []
         self.profiles: dict[str, dict] = {}
         self.add(profile_record(name="Default", builtin=True, default=True, cache_keep_warm_minutes=20))
         self.add(profile_record(name="Assistant", builtin=True, cache_keep_warm_minutes=8))
         self.default_template = DEFAULT_TEMPLATE
+        self.version = {
+            "version": "0.2284.940706774",
+            "tag": "v0.2284.940706774",
+            "commit": "838dfc400ddda1e832df9c94a0483f5b1f10c9b0",
+            "commit_time": "2026-12-21T21:11:21Z",
+            "capabilities": [],
+        }
         self.tools = list(TOOLS)
         self.requests: list[tuple[str, str]] = []  # (via, "METHOD path") for every served request
         self.headers_seen: list[dict] = []
@@ -152,13 +165,29 @@ class FakeShelley:
         vm = host.removesuffix(".shelley.exe.xyz")
         if url.scheme != "https" or vm not in self.vms or host != f"{vm}.shelley.exe.xyz":
             self.fail("wrong server", what)
-        if request.headers.get("X-Exedev-Authorization") != f"Bearer {self.tokens.get(vm, TOKEN)}":
+        bearer = request.headers.get("X-Exedev-Authorization", "")
+        if not self.auth_ok(vm, bearer):
             self.fail("bad auth", what)
         if request.headers.get("X-Shelley-Request") != "1":
             self.fail("missing X-Shelley-Request: 1", what)
         self.headers_seen.append(dict(request.headers))
         path = url.raw_path.decode()
         return self.serve("https", request.method, path, request.content, request.headers.get("Content-Type"))
+
+    def auth_ok(self, vm: str, bearer: str) -> bool:
+        if bearer == f"Bearer {self.tokens.get(vm, TOKEN)}":
+            return True
+        if not bearer.startswith("Bearer exe0.") or not self.accept_signed:
+            return False
+        try:
+            _, perms, sig = bearer.removeprefix("Bearer ").split(".")
+            raw = json.loads(base64.urlsafe_b64decode(perms + "=" * (-len(perms) % 4)))
+        except (ValueError, json.JSONDecodeError):
+            return False
+        self.signed_seen.append((vm, raw))
+        return (
+            bool(sig) and set(raw) == {"exp", "ports"} and raw["ports"] == [9999] and raw["exp"] > self.now()
+        )
 
     # ---- transport 2: ssh <vm>.exe.xyz curl --unix-socket ... ----
     def ssh(self, argv: list[str], input: bytes | None):
@@ -179,7 +208,7 @@ class FakeShelley:
                 headers[key] = value
         if headers.get("X-Shelley-Request") != "1":
             self.fail("missing X-Shelley-Request: 1", remote)
-        if not url.startswith("http://localhost/api/"):
+        if not url.startswith(("http://localhost/api/", "http://localhost/version")):
             self.fail("bad url", url)
         if ("--data-binary" in words) != (input is not None):
             self.fail("body and --data-binary disagree", remote)
@@ -223,9 +252,11 @@ class FakeShelley:
             if method == "PUT":
                 return self.save(body, name)
             return self.delete(name)
+        if path == "/version" and method == "GET" and not query:
+            return httpx.Response(200, json=self.version)
         if path == "/api/tools" and method == "GET" and not query:
             return httpx.Response(200, json=[{"name": t} for t in self.tools])
-        if path == "/api/system-prompt" and method == "GET" and query == {"profile": ["Default"]}:
+        if path == "/api/system-prompt" and method == "GET" and not query:
             return httpx.Response(200, json={"template": self.default_template, "variables": []})
         if path == "/api/system-prompt/check" and method == "POST" and not query:
             if (
@@ -235,7 +266,9 @@ class FakeShelley:
             ):
                 self.fail("bad check body", what)
             self.checks.append(body["template"])
-            return httpx.Response(200, json={"error": template_error(body["template"])})
+            found = template_error(body["template"])
+            error = None if found is None else {"line": found[0], "column": found[1], "message": found[2]}
+            return httpx.Response(200, json={"error": error})
         self.fail("unknown route", what)
 
     def error(self, status, message):
@@ -264,8 +297,8 @@ class FakeShelley:
         for tool, setting in body.get("tool_overrides", {}).items():
             if setting not in ("on", "off"):
                 return f'tool_overrides[{tool}] must be "on" or "off"'
-        if error := template_error(body.get("system_prompt", "")):
-            return error
+        if found := template_error(body.get("system_prompt", "")):
+            return f"line {found[0]}: {found[2]}"
         return None
 
     def save(self, body, path_name) -> httpx.Response:

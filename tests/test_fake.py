@@ -76,7 +76,7 @@ def test_unknown_tool_is_accepted_but_bad_value_is_400(fake):
 )
 def test_template_check(template, error):
     result = template_error(template)
-    assert (error in result) if error else result is None
+    assert (error in result[2]) if error else result is None
 
 
 def test_every_request_needs_the_header_and_the_token(fake):

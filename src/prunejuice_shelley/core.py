@@ -53,7 +53,9 @@ def entries(ctx, target: str) -> list:
     return [e for e in ledger.entries(ctx) if e.format == FORMAT and e.target == target]
 
 
-def record(ctx, *, target: str, profile: str, name: str, managed_sha256: str, source_digest: str) -> None:
+def record(
+    ctx, *, target: str, profile: str, name: str, managed_sha256: str, managed_fields, source_digest: str
+) -> None:
     _need()
     ledger.record(
         ctx,
@@ -62,6 +64,7 @@ def record(ctx, *, target: str, profile: str, name: str, managed_sha256: str, so
         profile=profile,
         name=name,
         managed_sha256=managed_sha256,
+        managed_fields=sorted(managed_fields),
         source_digest=source_digest,
     )
 

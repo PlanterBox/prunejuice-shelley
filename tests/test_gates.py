@@ -9,7 +9,7 @@ from conftest import INSTRUCTIONS, SHELL, composed
 from fake import READ_ONLY, VM, ZERO
 from prunejuice_shelley import shell
 
-MARKER = r"^\{\{- /\* prj:managed team=acme profile=reviewer base=[0-9a-f]{64} src=[0-9a-f]{64} \*/ -\}\}"
+MARKER = r"^\{\{- /\* prj:managed team=acme profile=reviewer base=[0-9a-f]{64} tag=v0\.2284\.940706774 commit=838dfc4 src=[0-9a-f]{64} \*/ -\}\}"
 
 
 def posted(env):
@@ -222,20 +222,74 @@ def test_a_prompt_shelley_refuses_in_the_dry_run_is_never_written(env):
 # --- 8. base drift --------------------------------------------------------------------------------------------
 
 
-def test_a_changed_default_gives_update_base_changed_in_the_plan_and_shelley_base_changed_in_status(env):
+def upgrade(env, tag="v0.2290.111111111", commit="aaaaaaa0000000000000000000000000000000ff", template=True):
+    env.fake.version = {**env.fake.version, "tag": tag, "commit": commit}
+    if template:
+        env.fake.default_template += "A new paragraph from a Shelley upgrade.\n\n"
+
+
+def test_a_changed_default_is_a_low_alarm_update_naming_both_builds_and_status_reports_it(env):
     assert env.run("--write")[0] == 0
     assert env.one()[1]["action"] == "ok"
     assert env.json(action="status")[1]["ok"] is True
-    env.fake.default_template += "A new paragraph from a Shelley upgrade.\n\n"
+    upgrade(env)
     code, item = env.one()
-    assert (code, item["action"], item["reason"]) == (1, "update", "base changed")
-    assert "update (base changed)" in env.run()[1]
+    assert (code, item["action"], item["change"]) == (1, "update", "base")
+    assert item["reason"] == "Shelley upgraded v0.2284.940706774 \u2192 v0.2290.111111111"
+    assert "update (Shelley upgraded v0.2284.940706774 \u2192 v0.2290.111111111)" in env.run()[1]
     code, status = env.json(action="status")
-    assert code == 1 and [f["code"] for f in status["vms"][0]["findings"]] == ["shelley-base-changed"]
+    (finding,) = status["vms"][0]["findings"]
+    assert code == 1 and finding["code"] == "shelley-base-changed"
+    assert "v0.2284.940706774" in finding["message"] and "v0.2290.111111111" in finding["message"]
     assert "shelley-base-changed" in env.run(action="status")[1]
     assert env.run("--write")[0] == 0
     assert env.live["system_prompt"] == composed(env) and env.one()[1]["action"] == "ok"
+    assert " tag=v0.2290.111111111 commit=aaaaaaa src=" in env.live["system_prompt"]
     assert env.json(action="status")[0] == 0
+
+
+def test_a_template_change_on_the_same_build_and_a_build_with_the_same_template_are_both_named(env):
+    env.run("--write")
+    upgrade(env, tag="v0.2284.940706774", template=True)  # the template moved, the tag did not
+    assert env.one()[1]["reason"] == "Shelley's Default changed on v0.2284.940706774"
+    env.run("--write")
+    upgrade(env, tag="v0.2291.5", template=False)  # a new build, the same template
+    assert env.one()[1]["reason"] == "Shelley upgraded v0.2284.940706774 \u2192 v0.2291.5, template unchanged"
+
+
+def test_a_content_change_is_distinct_from_a_shelley_upgrade(env):
+    env.run("--write")
+    env.add("reviewer", SHELL, instructions="New prose.")
+    code, item = env.one()
+    assert (item["action"], item["change"], item.get("reason", "")) == ("update", "content", "")
+    upgrade(env)
+    code, item = env.one()
+    assert item["change"] == "both" and item["reason"].startswith("content changed; Shelley upgraded v0.2284")
+    assert env.run("--write")[0] == 0 and env.one()[1]["action"] == "ok"
+
+
+def test_the_default_comes_from_the_unparameterised_endpoint_and_the_build_from_version(env):
+    env.run("--write")
+    gets = [r for _, r in env.fake.requests if r.startswith("GET")]
+    assert "GET /api/system-prompt" in gets and "GET /version" in gets
+    assert not any("?profile" in r for r in gets), "Shelley ignores the profile parameter: it is not sent"
+
+
+def test_an_unknown_build_is_recorded_as_unknown_not_an_error(env):
+    env.fake.faults.append(
+        lambda m, p: httpx.Response(404, json={"error": "nope"}) if p == "/version" else None
+    )
+    assert env.run("--write")[0] == 0
+    assert " tag=unknown commit=unknown src=" in env.live["system_prompt"]
+
+
+def test_the_dry_run_error_names_line_column_and_message_in_the_refusal(env):
+    env.fake.default_template = "first line\n  {{.NoSuchVar}}\n"
+    code, item = env.one("--write")
+    assert (code, item["action"]) == (4, "invalid")
+    assert "refuses the composed prompt at line 2, column 3: unknown variable .NoSuchVar" in item["reason"]
+    assert env.fake.writes == []
+    assert "line 2, column 3" in env.run()[1]
 
 
 # --- 9. the marker; the ledger decides -----------------------------------------------------------------------
@@ -259,6 +313,7 @@ def test_with_the_marker_stripped_from_a_live_object_the_ledger_still_decides(en
 def test_the_marker_survives_a_write_and_renders_as_a_go_comment(env):
     env.run("--write")
     assert env.live["system_prompt"].startswith("{{- /* prj:managed team=acme profile=reviewer base=")
+    assert " tag=v0.2284.940706774 commit=838dfc4 src=" in env.live["system_prompt"]
     assert env.live["system_prompt"].count("prj:managed") == 1
 
 

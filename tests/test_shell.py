@@ -21,7 +21,9 @@ def test_format_is_declared_as_specified():
 
 
 def test_prop_spec_declares_shelley_vms_as_a_list():
-    (spec,) = prunejuice_shelley.property_keys()
+    spec, key = prunejuice_shelley.property_keys()
+    assert (key.key, key.kind, key.list, key.scope) == ("shelley.signing-key", "path", False, "team")
+    assert key.check("~/.ssh/prj.pub") is None and key.check("~/.ssh/id_ed25519") and key.check("")
     assert (spec.key, spec.list, spec.scope) == ("shelley.vms", True, "team")
     assert spec.check(["zz-test-vm"]) is None
     assert spec.check(["Bad_Name"]) is not None and spec.check("a b") is not None
@@ -88,18 +90,30 @@ def test_escape_go_only_touches_open_braces():
 
 
 def test_marker_form_and_roundtrip():
-    text = shell.marker("acme", "reviewer", "b" * 64, "s" * 64)
-    assert text == f"{{{{- /* prj:managed team=acme profile=reviewer base={'b' * 64} src={'s' * 64} */ -}}}}"
+    text = shell.marker("acme", "reviewer", "b" * 64, "v0.2284.9", "838dfc4", "s" * 64)
+    assert text == (
+        f"{{{{- /* prj:managed team=acme profile=reviewer base={'b' * 64} tag=v0.2284.9 commit=838dfc4 "
+        f"src={'s' * 64} */ -}}}}"
+    )
     assert shell.marker_of({"system_prompt": text + "rest"}) == {
-        "team": "acme", "profile": "reviewer", "base": "b" * 64, "src": "s" * 64,
+        "team": "acme", "profile": "reviewer", "base": "b" * 64, "tag": "v0.2284.9", "commit": "838dfc4",
+        "src": "s" * 64,
     }  # fmt: skip
     assert shell.marker_of({"system_prompt": "no marker"}) is None
 
 
 def test_compose_on_default_and_custom():
-    head = shell.marker("t", "p", "b", "s")
+    head = shell.marker("t", "p", "b", "tg", "cm", "s")
     got = shell.compose(
-        team="t", profile="p", instructions="x {{y}}", default="DEFAULT\n\n", base="b", src="s", custom=None
+        team="t",
+        profile="p",
+        instructions="x {{y}}",
+        default="DEFAULT\n\n",
+        base="b",
+        tag="tg",
+        commit="cm",
+        src="s",
+        custom=None,
     )
     assert got == head + 'DEFAULT\n\nx {{"{{"}}y}}'
     custom = shell.compose(
@@ -111,7 +125,7 @@ def test_compose_on_default_and_custom():
         src="s",
         custom=("A", "B"),
     )
-    assert custom == shell.marker("t", "p", "none", "s") + "AxB"
+    assert custom == shell.marker("t", "p", "none", "none", "none", "s") + "AxB"
 
 
 def test_managed_hash_covers_only_the_keys_prj_sets():

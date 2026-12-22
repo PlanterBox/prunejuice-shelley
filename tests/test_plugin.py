@@ -44,7 +44,8 @@ def test_token_write_json(env):
     code, out, _ = token(env, "--write", "--json")
     data = json.loads(out)
     assert code == 0 and data == {
-        "vm": VM, "ref": "keychain:prj-shelley/zz-test-vm", "command": " ".join(MINT), "written": True,
+        "vm": VM, "mode": "keychain", "ref": "keychain:prj-shelley/zz-test-vm",
+        "command": " ".join(MINT), "written": True,
     }  # fmt: skip
 
 

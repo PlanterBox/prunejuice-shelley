@@ -20,7 +20,6 @@ from .api import ApiError, Client
 CREATE, OK, UPDATE, ADOPT = "create", "ok", "update", "adopt"
 MISSING, ORPHAN, DELETE, FORGET = "missing", "orphan", "delete", "forget"
 REFUSE, INVALID, ERROR = "REFUSE", "invalid", "error"
-BASE_CHANGED = "base changed"
 CHANGED = "changed-since-plan"
 MODIFIED, UNOWNED, RENAMED = "modified-target", "unowned-target", "renamed-target"
 
@@ -62,6 +61,7 @@ class Item:
     src: str = field(default="", repr=False)
     observed_full: str | None = field(default=None, repr=False)  # canonical writable fields at plan time
     entry: object = field(default=None, repr=False)
+    change: str = ""  # for an update: "content", "base" (Shelley upgraded) or "both"
 
     def label(self) -> str:
         if self.action == REFUSE:
@@ -72,6 +72,8 @@ class Item:
         out = {"profile": self.profile, "name": self.name, "action": self.action}
         if self.reason:
             out["reason"] = self.reason
+        if self.change:
+            out["change"] = self.change
         if self.detail:
             out["detail"] = self.detail
         if self.bytes:
@@ -155,6 +157,7 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
         client.default_template() if any(p.custom is None and not p.problems for p in prepared) else None
     )
     base = shell.sha256(default) if default is not None else "none"
+    build = client.version() if default is not None else {"tag": "none", "commit": "none"}
     entries = {e.profile: e for e in core.entries(ctx, vm)}
     markers = {n: m for n, p in by_name.items() if (m := shell.marker_of(p))}
 
@@ -179,11 +182,16 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             instructions=p.instructions,
             default=default,
             base=base if p.custom is None else "none",
+            tag=build["tag"] if p.custom is None else "none",
+            commit=build["commit"] if p.custom is None else "none",
             src=p.src,
             custom=p.custom,
         )
         if (error := client.check_template(prompt)) is not None:
-            report.items.append(_invalid(vm, p, f"Shelley's dry run refuses the composed prompt: {error}"))
+            where = "at " if error.startswith("line ") else ""
+            report.items.append(
+                _invalid(vm, p, f"Shelley's dry run refuses the composed prompt {where}{error}")
+            )
             continue
         desired = {**p.fields, "name": p.name, "system_prompt": prompt}
         item = Item(
@@ -196,7 +204,7 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             desired_hash=shell.managed_sha256(desired, _keys(p)),
             src=p.src,
         )
-        _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), base, opts)
+        _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), (base, build), opts)
         report.items.append(item)
 
     for profile, entry in sorted(entries.items()):
@@ -213,7 +221,7 @@ def _renamed_elsewhere(ctx, p: Prepared, markers: dict) -> str | None:
 
 
 def _decide_item(
-    ctx, item: Item, p: Prepared, by_name: dict, markers: dict, entry, base: str, opts: Options
+    ctx, item: Item, p: Prepared, by_name: dict, markers: dict, entry, current: tuple, opts: Options
 ) -> None:
     observed = by_name.get(p.name)
     if observed is not None and (observed.get("builtin") or observed.get("project")):
@@ -225,7 +233,7 @@ def _decide_item(
     keys = _keys(p)
     # An entry's hash covers the fields prj set THEN: compare the live object over those, so a shell that
     # gained a field is an update, not a modification. Without the record, the current fields are used.
-    then = set(state.managed_fields(item.vm, ctx.team, p.profile) or keys) if entry else keys
+    then = set(entry.managed_fields or keys) if entry else keys
     observed_hash = shell.managed_sha256(observed, then) if observed is not None else None
     item.entry = entry
     item.observed_full = _writable_hash(observed) if observed is not None else None
@@ -252,11 +260,10 @@ def _decide_item(
         item.action, item.reason = ADOPT, "identical content"
     elif d.action == "update":
         item.action = UPDATE
-        marker = shell.marker_of(observed)
         if entry is None or observed_hash != entry.managed_sha256:
             item.reason = "forced takeover"
-        elif p.custom is None and marker and marker["base"] != base:
-            item.reason = BASE_CHANGED
+        elif p.custom is None:
+            item.change, item.reason = _classify(shell.marker_of(observed), p.src, *current)
     elif d.action == "ok":
         if entry is not None and entry.managed_sha256 == item.desired_hash:
             item.action = OK
@@ -266,6 +273,24 @@ def _decide_item(
         item.action, item.reason = INVALID, f"unexpected decision {d.action}"
 
 
+def _classify(marker: dict | None, src: str, base: str, build: dict) -> tuple[str, str]:
+    """(change, reason) of an update of a composed profile: did our content change, did Shelley's build?"""
+    if marker is None:
+        return "", ""
+    upgraded = marker["base"] != base or marker["tag"] != build["tag"]
+    content = marker["src"] != src
+    if not upgraded:
+        return "content", ""
+    old = marker["tag"] if marker["tag"] not in ("none", "unknown") else "an earlier build"
+    if marker["tag"] == build["tag"]:
+        note = f"Shelley's Default changed on {build['tag']}"
+    else:
+        note = f"Shelley upgraded {old} \u2192 {build['tag']}"
+        if marker["base"] == base:
+            note += ", template unchanged"
+    return ("both", f"content changed; {note}") if content else ("base", note)
+
+
 def _orphan(ctx, vm: str, entry, by_name: dict, opts: Options) -> Item:
     observed = by_name.get(entry.name)
     item = Item(vm, entry.profile, entry.name, ORPHAN, "nothing in the catalog wants it", entry=entry)
@@ -273,7 +298,7 @@ def _orphan(ctx, vm: str, entry, by_name: dict, opts: Options) -> Item:
         item.action, item.reason = FORGET, "already gone from the VM; the ledger entry is dropped on --prune"
         return item
     item.observed_full = _writable_hash(observed)
-    fields = state.managed_fields(vm, ctx.team, entry.profile)
+    fields = entry.managed_fields or None
     # Without the record of the fields prj set the hash cannot be re-derived: it reads as modified.
     observed_hash = shell.managed_sha256(observed, fields) if fields is not None else "unverifiable"
     d = core.decide(None, entry, observed_hash, prune=opts.prune, force=opts.force)
@@ -340,13 +365,13 @@ def _save(ctx, client: Client, item: Item) -> None:
 
 def _record(ctx, item: Item, observed: dict) -> None:
     keys = set(item.desired)
-    state.save_managed(item.vm, ctx.team, item.profile, keys)
     core.record(
         ctx,
         target=item.vm,
         profile=item.profile,
         name=item.name,
         managed_sha256=shell.managed_sha256(observed, keys),
+        managed_fields=keys,
         source_digest=item.src,
     )
 
@@ -364,7 +389,6 @@ def _prune(ctx, client: Client, item: Item) -> None:
     observed = _live_by_name(client).get(item.name)
     if observed is None:
         core.forget(ctx, entry)
-        state.forget_managed(item.vm, ctx.team, item.profile)
         item.action, item.reason = FORGET, "already gone; the ledger entry is dropped"
         return
     if _writable_hash(observed) != item.observed_full:
@@ -372,5 +396,4 @@ def _prune(ctx, client: Client, item: Item) -> None:
         return
     client.delete(item.name)
     core.forget(ctx, entry)
-    state.forget_managed(item.vm, ctx.team, item.profile)
     item.action, item.reason = DELETE, "deleted"

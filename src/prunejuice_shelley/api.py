@@ -33,6 +33,11 @@ class ApiError(Exception):
         self.status = status
 
 
+def _token_safe(value: str, length: int) -> str:
+    """Text from the server that goes into the marker: short, no whitespace or comment terminators."""
+    return "".join(c for c in value[:length] if c.isalnum() or c in "._-") or "unknown"
+
+
 class Transport(Protocol):
     def request(self, method: str, path: str, body: bytes | None) -> tuple[int, bytes]: ...
 
@@ -182,17 +187,39 @@ class Client:
         return [n for n in names if isinstance(n, str)]
 
     def default_template(self) -> str:
-        data = self._json(self._send("GET", "/api/system-prompt?profile=Default", retry=True)[1], "default")
+        # Shelley ignores a `profile` parameter: this is always the running binary's built-in template.
+        data = self._json(self._send("GET", "/api/system-prompt", retry=True)[1], "default")
         if not isinstance(data, dict) or not isinstance(data.get("template"), str):
             raise ApiError("system-prompt: unexpected response")
         return data["template"]
 
+    def version(self) -> dict:
+        """`GET /version` ({version, tag, commit, ...}); an unknown build is tag "unknown"."""
+        try:
+            data = self._json(self._send("GET", "/version", retry=True)[1], "version")
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        tag = data.get("tag") if isinstance(data.get("tag"), str) else ""
+        commit = data.get("commit") if isinstance(data.get("commit"), str) else ""
+        return {"tag": _token_safe(tag, 40), "commit": _token_safe(commit, 7)}
+
     def check_template(self, template: str) -> str | None:
-        """The dry run: None when Shelley would accept the template, else its error text."""
+        """The dry run: None when Shelley would accept the template, else its error as one line
+        (`line N, column M: message`)."""
         data = self._json(self._send("POST", "/api/system-prompt/check", {"template": template})[1], "check")
         if not isinstance(data, dict) or "error" not in data:
             raise ApiError("system-prompt/check: unexpected response")
-        return None if data["error"] in (None, "") else str(data["error"])[:300]
+        error = data["error"]
+        if error in (None, ""):
+            return None
+        if isinstance(error, dict):
+            where = ", ".join(f"{k} {error[k]}" for k in ("line", "column") if isinstance(error.get(k), int))
+            text = str(error.get("message", ""))[:300]
+            return f"{where}: {text}" if where else text
+        return str(error)[:300]
 
     # --- writes ---
     def create(self, body: dict) -> None:

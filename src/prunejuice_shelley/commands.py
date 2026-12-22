@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sys
 
-from . import core, plan, secrets, status
+from . import core, plan, secrets, signing, status
 from .api import ApiError, Client, HttpsTransport, SshTransport
 from .errors import EXIT_API, EXIT_REFUSED, EXIT_USAGE, Failure
 
@@ -41,12 +41,30 @@ def check_ref(ns) -> None:
         raise Failure(f"bad --token-ref: {problem}", EXIT_USAGE)
 
 
-def open_client(ns, vm: str) -> Client:
-    """A client for one VM: HTTPS with the token behind its reference, or the ssh fallback (no token)."""
-    kwargs = {} if SLEEP is None else {"sleep": SLEEP}
+def signing_key(ctx) -> str | None:
+    key = ctx.properties.get("shelley.signing-key") if ctx is not None else None
+    return key if isinstance(key, str) and key else None
+
+
+def token_mode(ns, ctx, vm: str) -> tuple[str, str]:
+    """(mode, what it points at) for one VM. An explicit `--token-ref` wins; else the team's signing key
+    (no token is stored); else the Keychain token."""
+    if ns.token_ref:
+        return "reference", ns.token_ref
     if ns.transport == "ssh":
+        return "ssh", "no token"
+    if key := signing_key(ctx):
+        return "signing", key
+    return "keychain", secrets.default_ref(vm)
+
+
+def open_client(ns, vm: str, ctx=None) -> Client:
+    """A client for one VM: HTTPS with a token (signed per run or by reference), or the ssh fallback."""
+    kwargs = {} if SLEEP is None else {"sleep": SLEEP}
+    mode, what = token_mode(ns, ctx, vm)
+    if mode == "ssh":
         return Client(SshTransport(vm), **kwargs)
-    token = secrets.resolve(ns.token_ref or secrets.default_ref(vm))
+    token = signing.mint(vm, what) if mode == "signing" else secrets.resolve(what)
     return Client(HttpsTransport(vm, token, transport=TRANSPORT), token=token, **kwargs)
 
 
@@ -127,7 +145,7 @@ def run_profiles(ns, ctx) -> int:
             reports.append(report)
             client = None
             try:
-                client = open_client(ns, vm)
+                client = open_client(ns, vm, ctx)
                 report.items = plan.plan_vm(ctx, vm, client, prepared, opts).items
                 if opts.write:
                     plan.write_vm(ctx, client, report, opts)
@@ -183,7 +201,7 @@ def configure_status(sp) -> None:
 def run_status(ns, ctx) -> int:
     try:
         check_ref(ns)
-        result = status.build(ns, ctx, open_client)
+        result = status.build(ns, ctx, open_client, token_mode)
     except Failure as exc:
         print(f"prj: shelley: {exc}", file=sys.stderr)
         return exc.code
@@ -202,6 +220,11 @@ def run_status(ns, ctx) -> int:
 def configure_token(sp) -> None:
     sp.add_argument("vm", help="the VM name (<vm>.exe.xyz)")
     sp.add_argument(
+        "--signing-key",
+        metavar="PUBKEY",
+        help="a public key file registered on your exe.dev account (a team sets shelley.signing-key)",
+    )
+    sp.add_argument(
         "--write",
         action="store_true",
         help="mint the token and store it in the Keychain (default: show the command)",
@@ -215,7 +238,19 @@ def run_token(ns) -> int:
         print(f"prj: shelley: {problem}", file=sys.stderr)
         return EXIT_USAGE
     command = " ".join(secrets.mint_argv(ns.vm))
-    result = {"vm": ns.vm, "ref": ref, "command": command, "written": False}
+    if ns.signing_key:
+        sign = " ".join(signing.sign_argv(ns.signing_key, ns.vm))
+        result = {"vm": ns.vm, "mode": "signing", "key": ns.signing_key, "command": sign, "written": False}
+        if ns.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(f"signing mode: a {signing.LIFETIME}s port-9999 token is signed per run; nothing is stored")
+            print(f"it runs:  {sign}   (PERMS on stdin; the key is signed through ssh-agent)")
+            print("the key must be registered on your exe.dev account (`ssh-key add`); prj cannot check")
+            if ns.write:
+                print("--write does nothing in signing mode: there is no token to mint or store")
+        return 0
+    result = {"vm": ns.vm, "mode": "keychain", "ref": ref, "command": command, "written": False}
     code = 0
     if ns.write:
         try:
@@ -229,6 +264,7 @@ def run_token(ns) -> int:
         print(f"stored a VM-scoped token (port 9999, label prj) in the Keychain at {ref}")
         print("it is root-equivalent on the VM: revoke it from exe.dev if it leaks (label prj)")
     else:
+        print("keychain mode (a team with shelley.signing-key signs per run instead; see `status`)")
         print(f"would run:  {command}")
         print(f"would store the token at {ref} (Keychain); it is never printed")
         if "error" in result:

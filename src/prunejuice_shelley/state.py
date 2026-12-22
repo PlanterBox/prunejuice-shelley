@@ -56,37 +56,3 @@ def all_cached_tools() -> set[str]:
     except OSError:
         pass
     return out
-
-
-# The ledger holds one managed hash per profile and no field list (ADR-040 §5: hashes and ids only). The
-# hash covers the fields prj SET, so the names of those fields are kept here, beside the tools cache. Losing
-# this file is safe: a hash that cannot be re-derived reads as modified, and `--force` takes it over.
-
-
-def managed_path(vm: str) -> Path:
-    return root() / vm / "managed.json"
-
-
-def _load_managed(vm: str) -> dict:
-    try:
-        data = json.loads(managed_path(vm).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def managed_fields(vm: str, team: str, profile: str) -> list[str] | None:
-    fields = _load_managed(vm).get(f"{team}/{profile}")
-    return [f for f in fields if isinstance(f, str)] if isinstance(fields, list) else None
-
-
-def save_managed(vm: str, team: str, profile: str, fields) -> None:
-    data = _load_managed(vm)
-    data[f"{team}/{profile}"] = sorted(fields)
-    write_json(managed_path(vm), data)
-
-
-def forget_managed(vm: str, team: str, profile: str) -> None:
-    data = _load_managed(vm)
-    if data.pop(f"{team}/{profile}", None) is not None:
-        write_json(managed_path(vm), data)

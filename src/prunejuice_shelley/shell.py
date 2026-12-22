@@ -39,7 +39,7 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BUILTIN_NAMES = ("Default", "Assistant")
 MARKER_RE = re.compile(
     r"\{\{-\s*/\*\s*prj:managed team=(?P<team>\S+) profile=(?P<profile>\S+) "
-    r"base=(?P<base>\S+) src=(?P<src>\S+)\s*\*/\s*-\}\}"
+    r"base=(?P<base>\S+) tag=(?P<tag>\S+) commit=(?P<commit>\S+) src=(?P<src>\S+)\s*\*/\s*-\}\}"
 )
 
 
@@ -144,8 +144,12 @@ def bind_go(bind, text: str) -> str:
     return out + tail
 
 
-def marker(team: str, profile: str, base: str, src: str) -> str:
-    return f"{{{{- /* prj:managed team={team} profile={profile} base={base} src={src} */ -}}}}"
+def marker(team: str, profile: str, base: str, tag: str, commit: str, src: str) -> str:
+    """`base` is the SHA-256 of Shelley's built-in Default; `tag` and `commit` name the build it came from."""
+    return (
+        f"{{{{- /* prj:managed team={team} profile={profile} base={base} tag={tag} commit={commit} "
+        f"src={src} */ -}}}}"
+    )
 
 
 def compose(
@@ -155,6 +159,8 @@ def compose(
     instructions: str,
     default: str | None,
     base: str,
+    tag: str = "none",
+    commit: str = "none",
     src: str,
     custom: tuple[str, str] | None,
 ) -> str:
@@ -164,7 +170,7 @@ def compose(
     (already bound, as the text before and after `{prj:instructions}`): marker + before + the escaped
     instructions + after.
     """
-    head = marker(team, profile, base, src)
+    head = marker(team, profile, base, tag, commit, src)
     escaped = escape_go(instructions)
     if custom is None:
         assert default is not None
