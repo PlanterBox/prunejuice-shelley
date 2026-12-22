@@ -14,14 +14,19 @@ ESCAPED = (
 )
 
 
+def jraw(key, value):
+    """A one-field shell with `value` placed verbatim (so a \\u escape stays an escape)."""
+    return '{"' + key + '": "' + value + '"}'
+
+
 def test_the_escaped_value_really_hides_the_token_from_the_source_text():
-    text = '{"voice_prompt": "%s"}' % ESCAPED
+    text = jraw("voice_prompt", ESCAPED)
     assert TOKEN_SHAPE not in text and json.loads(text)["voice_prompt"] == TOKEN_SHAPE
 
 
 @pytest.mark.parametrize("field", ["voice_prompt", "idle_compaction_prompt", "model"])
 def test_a_json_escaped_secret_in_a_shell_value_is_never_published(env, field):
-    env.add("reviewer", raw=('{"%s": "%s"}' % (field, ESCAPED)).encode())
+    env.add("reviewer", raw=jraw(field, ESCAPED).encode())
     code, item = env.one("--write", "--force")
     assert code == 4 and item["action"] in ("invalid", "REFUSE")
     assert "secret" in item["reason"] or "secret" in item.get("detail", "")
@@ -31,13 +36,13 @@ def test_a_json_escaped_secret_in_a_shell_value_is_never_published(env, field):
 
 def test_a_json_escaped_secret_in_a_custom_system_prompt_is_never_published(env):
     prompt = "{prj:instructions}\\n" + ESCAPED
-    env.add("reviewer", raw=('{"system_prompt": "%s"}' % prompt).encode())
+    env.add("reviewer", raw=jraw("system_prompt", prompt).encode())
     code, item = env.one("--write")
     assert code == 4 and env.fake.writes == [] and env.fake.checks == []
 
 
 def test_a_secret_in_a_tool_override_name_or_nested_value_is_found(env):
-    env.add("reviewer", raw=('{"tool_overrides": {"%s": "on"}}' % ESCAPED).encode())
+    env.add("reviewer", raw=('{"tool_overrides": {"' + ESCAPED + '": "on"}}').encode())
     assert env.one("--write")[0] == 4 and env.fake.writes == []
     assert shell.strings(b'{"a": ["x", {"b": "y"}], "c": 1}') == ["x", "y"]
 
@@ -46,9 +51,7 @@ def test_the_format_declares_strings_and_core_gets_the_parsed_values():
     import prunejuice_shelley
 
     (fmt,) = prunejuice_shelley.profile_formats()
-    assert fmt.strings is not None and fmt.strings(('{"voice_prompt": "%s"}' % ESCAPED).encode()) == [
-        TOKEN_SHAPE
-    ]
+    assert fmt.strings is not None and fmt.strings((jraw("voice_prompt", ESCAPED)).encode()) == [TOKEN_SHAPE]
     assert fmt.strings(b"not json") == []
 
 
