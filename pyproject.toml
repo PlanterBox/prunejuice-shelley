@@ -9,10 +9,8 @@ dependencies = ["httpx>=0.27,<1", "prunejuice"]
 shelley = "prunejuice_shelley"
 
 [tool.uv.sources]
-# prunejuice is private and not on PyPI. Until ADR-040 phases A-B (the profile publisher API) are merged,
-# development uses the `agent-profiles` worktree; then switch to the git source
-# (git = "https://github.com/PlanterBox/prunejuice", branch = "main") or the sibling checkout.
-prunejuice = { path = "../../../.paseo/worktrees/3o6f45pa/agent-profiles", editable = true }
+# prunejuice is private and not on PyPI.
+prunejuice = { git = "https://github.com/PlanterBox/prunejuice", branch = "main" }
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

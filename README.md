@@ -14,11 +14,10 @@ runs the format's offline check on each shell.
 uv tool install --editable <prunejuice repo> --with-editable <this repo>
 ```
 
-Needs a prunejuice with the profile publisher API at `59d38a7` or later (ADR-040 phases A-B and the review fixes:
+Needs prunejuice `main` at `2aef23a` or later, which has the profile publisher API (ADR-040 phases A-B and the review fixes:
 `profile_set` with `ProfileView.deps`, `decide`, `ledger.record(..., managed_fields, deps)`, `Format.strings`,
 `scan_secrets`). An older prunejuice loads the plugin but refuses `profiles` with `shelley-core-missing`.
-Development uses the `agent-profiles` worktree through a path source in `pyproject.toml`; switch it to the
-git source once that has merged. `uv.lock` is not tracked (it records a local path).
+`pyproject.toml` takes prunejuice from its git source (`main`).
 
 Enable it for a team (`teams.<team>.plugins`), list its VMs, and give the profile's entry the format:
 
@@ -167,9 +166,8 @@ processes, and fails if an httpx client is built without a mock transport. Fixtu
 
 ## Developing
 
-The suite passes (414 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `59d38a7`
-(ADR-040 phases A-B and the review fixes: `managed_fields`, `Format.strings`, `scan_secrets`), through the path source in `pyproject.toml`.
-Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
+The suite passes (414 tests, ruff clean) against prunejuice `main` at `2aef23a` (ADR-040 merged), through the git
+source in `pyproject.toml`. Run it with `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
 
 ## Adding an action
 
