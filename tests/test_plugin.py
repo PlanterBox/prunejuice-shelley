@@ -8,7 +8,17 @@ import prunejuice_shelley
 from fake import TOKEN, VM
 from prunejuice_shelley import core
 
-MINT = ["ssh", "exe.dev", "ssh-key", "generate-api-key", f"--vm={VM}", "--ports=9999", "--label=prj"]
+MINT = [
+    "ssh",
+    "exe.dev",
+    "ssh-key",
+    "generate-api-key",
+    "--label=prj",
+    f"--vm={VM}",
+    "--ports=9999",
+    "--exp=30d",
+    "--json",
+]
 
 
 def token(env, *args):
@@ -27,7 +37,10 @@ def test_about_and_hooks():
 def test_token_plan_prints_the_command_and_runs_nothing(env):
     code, out, err = token(env)
     assert code == 0 and env.proc_calls == [] and env.fake.requests == []
-    assert "ssh exe.dev ssh-key generate-api-key --vm=zz-test-vm --ports=9999 --label=prj" in out
+    assert (
+        "ssh exe.dev ssh-key generate-api-key --label=prj --vm=zz-test-vm --ports=9999 --exp=30d --json"
+        in out
+    )
     assert "keychain:prj-shelley/zz-test-vm" in out and "nothing was run" in out
 
 
@@ -57,21 +70,41 @@ def test_the_token_goes_to_security_on_stdin_never_on_a_command_line(env):
 @pytest.mark.parametrize(
     "output",
     [
-        f"{TOKEN}\n",
-        f"Generated API key for zz-test-vm\n{TOKEN}\nStore it safely.\n",
-        f"token: {TOKEN}",
+        json.dumps({"token": TOKEN}),
+        json.dumps({"api_key": TOKEN}),
+        json.dumps({"label": "prj", "ports": [9999], "token": TOKEN, "exp": "30d"}),
     ],
 )
-def test_a_token_is_found_in_the_mint_output(env, output):
+def test_a_token_is_read_from_the_json_under_token_or_api_key(env, output):
     env.mint_output = output
-    assert token(env, "--write")[0] == 0 and env.keychain[VM] == TOKEN
-
-
-def test_an_unrecognisable_mint_output_stores_nothing(env):
-    env.keychain.clear()
-    env.mint_output = "something went wrong\n"
     code, out, err = token(env, "--write")
-    assert code == 3 and VM not in env.keychain and "could not find the token" in out + err
+    assert code == 0 and env.keychain[VM] == TOKEN and TOKEN not in out + err
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        TOKEN + "\n",  # a bare token is no longer accepted: --json is asked for
+        f"Generated API key\n{TOKEN}\n",
+        json.dumps({"key": TOKEN}),  # neither token nor api_key
+        json.dumps({"token": 123}),
+        json.dumps({"token": ""}),
+        json.dumps([TOKEN]),
+        "",
+    ],
+)
+def test_any_other_mint_output_is_refused_and_stores_nothing(env, output):
+    env.keychain.clear()
+    env.mint_output = output
+    code, out, err = token(env, "--write")
+    assert code == 3 and VM not in env.keychain and "`token` or `api_key`" in out + err
+    assert TOKEN not in out + err
+
+
+def test_the_mint_asks_for_json_and_a_30_day_expiry(env):
+    token(env, "--write")
+    (argv,) = [a for a in env.proc_calls if a[:3] == ["ssh", "exe.dev", "ssh-key"]]
+    assert "--json" in argv and "--exp=30d" in argv and "--ports=9999" in argv and "--label=prj" in argv
 
 
 def test_a_failed_mint_does_not_leak_what_it_printed(env, monkeypatch):

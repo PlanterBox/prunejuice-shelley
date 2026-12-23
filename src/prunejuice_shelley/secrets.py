@@ -8,6 +8,7 @@ token read or minted during an action is registered here so the output sink can 
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import re
 import subprocess
@@ -21,7 +22,6 @@ MIN_TOKEN = 20  # shorter is refused as malformed: redacting a short string woul
 KEYCHAIN_SERVICE = "prj-shelley"
 VM_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TOKEN_RE = re.compile(r"[!-~]+")
-MINT_TOKEN_RE = re.compile(r"\b(exe[0-9]\.[A-Za-z0-9_.~+/=-]{16,})")
 
 _SEEN: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("shelley_tokens", default=None)
 
@@ -108,32 +108,42 @@ def source(ref: str) -> dict:
 
 
 def mint_argv(vm: str) -> list[str]:
-    return ["ssh", "exe.dev", "ssh-key", "generate-api-key", f"--vm={vm}", "--ports=9999", "--label=prj"]
+    return [
+        "ssh", "exe.dev", "ssh-key", "generate-api-key",
+        "--label=prj", f"--vm={vm}", "--ports=9999", "--exp=30d", "--json",
+    ]  # fmt: skip
 
 
 def extract_token(output: str) -> str | None:
-    """The token in the output of `generate-api-key`: a lone token, or the first token-shaped word."""
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    if len(lines) == 1 and TOKEN_RE.fullmatch(lines[0]) and len(lines[0]) >= MIN_TOKEN:
-        return lines[0]
-    match = MINT_TOKEN_RE.search(output)
-    return match.group(1) if match else None
+    """The token in the JSON `generate-api-key --json` prints: the key `token` or `api_key`, nothing else."""
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("token", "api_key"):
+        if isinstance(data.get(key), str) and data[key]:
+            return data[key]
+    return None
 
 
 def mint(vm: str) -> str:
-    """Mint a VM-scoped token (port 9999, label `prj`) through the exe.dev CLI. Returns the token."""
+    """Mint a VM-scoped token (port 9999, label `prj`, 30 days) through the exe.dev CLI. Returns the token;
+    it is registered for redaction before anything else and never printed."""
     try:
         done = proc.run(mint_argv(vm))
     except (OSError, subprocess.SubprocessError) as exc:
         raise Failure(f"could not run ssh exe.dev: {type(exc).__name__}", EXIT_API) from None
-    text = done.stdout.decode("utf-8", "replace")
-    token = extract_token(text)
+    token = extract_token(done.stdout.decode("utf-8", "replace"))
     if token:
         register(token)
     if done.returncode != 0:
         raise Failure(f"ssh exe.dev ssh-key generate-api-key failed (exit {done.returncode})", EXIT_API)
     if token is None:
-        raise Failure("could not find the token in the output of generate-api-key (not shown)", EXIT_API)
+        raise Failure(
+            "generate-api-key printed no JSON with a `token` or `api_key` string (output not shown)", EXIT_API
+        )
     return _clean(token, "the generated token")
 
 

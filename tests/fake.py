@@ -255,7 +255,10 @@ class FakeShelley:
         if path == "/version" and method == "GET" and not query:
             return httpx.Response(200, json=self.version)
         if path == "/api/tools" and method == "GET" and not query:
-            return httpx.Response(200, json=[{"name": t} for t in self.tools])
+            return httpx.Response(
+                200,
+                json={"tools": [{"name": t, "summary": f"{t} tool", "default_on": True} for t in self.tools]},
+            )
         if path == "/api/system-prompt" and method == "GET" and not query:
             return httpx.Response(200, json={"template": self.default_template, "variables": []})
         if path == "/api/system-prompt/check" and method == "POST" and not query:

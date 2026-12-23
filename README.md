@@ -14,7 +14,7 @@ runs the format's offline check on each shell.
 uv tool install --editable <prunejuice repo> --with-editable <this repo>
 ```
 
-Needs a prunejuice with the profile publisher API at `d05ed53` or later (ADR-040 phases A-B and the review fixes:
+Needs a prunejuice with the profile publisher API at `59d38a7` or later (ADR-040 phases A-B and the review fixes:
 `profile_set` with `ProfileView.deps`, `decide`, `ledger.record(..., managed_fields, deps)`, `Format.strings`,
 `scan_secrets`). An older prunejuice loads the plugin but refuses `profiles` with `shelley-core-missing`.
 Development uses the `agent-profiles` worktree through a path source in `pyproject.toml`; switch it to the
@@ -132,7 +132,7 @@ until `--force`.
   ledger or in an exception: every token read or minted during an action is registered and replaced by
   `[token]` in stdout, stderr, `--json` and prj error text by the output sink (`output.py`), and an unexpected
   exception is reduced to its type name. It travels only in the `X-Exedev-Authorization` header.
-- `token <vm> --write` runs `ssh exe.dev ssh-key generate-api-key --vm=<vm> --ports=9999 --label=prj` and stores
+- `token <vm> --write` runs `ssh exe.dev ssh-key generate-api-key --label=prj --vm=<vm> --ports=9999 --exp=30d --json` (a 30-day token; the JSON is read for `token` or `api_key`, anything else is refused) and stores
   the result with `security -i` (the token goes on stdin, never on a command line). The `prj` label lets you
   revoke it from exe.dev. Without `--write` it only prints the command.
 - Every request carries `X-Shelley-Request: 1`. Timeouts are bounded (5 s connect, 20 s otherwise); only reads
@@ -159,7 +159,7 @@ processes, and fails if an httpx client is built without a mock transport. Fixtu
 
 ## Developing
 
-The suite passes (378 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `d05ed53`
+The suite passes (395 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `59d38a7`
 (ADR-040 phases A-B and the review fixes: `managed_fields`, `Format.strings`, `scan_secrets`), through the path source in `pyproject.toml`.
 Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
 

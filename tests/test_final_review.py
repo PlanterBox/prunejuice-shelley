@@ -124,3 +124,35 @@ def test_the_installed_core_passes_the_check_and_publishing_does_not_depend_on_a
     assert core.require() is None
     monkeypatch.delenv("PRJ_LOAD_PLUGINS", raising=False)
     assert env.run("--write")[0] == 0 and VM in env.fake.requests[0][1] + VM
+
+
+# --- /api/tools is exactly {"tools": [{"name", "summary", "default_on"}]} ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [{"name": "bash"}],  # a bare list (the shape we used to guess at)
+        {"tools": ["bash"]},  # names only
+        {"tools": [{"summary": "x"}]},  # no name
+        {"tools": [{"name": 3}]},
+        {"tools": [{"name": "bash", "default_on": "yes"}]},
+        {"tools": [{"name": "bash", "extra": 1}]},
+        {"tools": [], "more": 1},  # an extra top-level key
+        {"items": [{"name": "bash"}]},
+        "bash",
+    ],
+)
+def test_any_other_tools_shape_is_a_clear_refusal(env, body):
+    import httpx
+
+    env.fake.faults.append(lambda m, p: httpx.Response(200, json=body) if p == "/api/tools" else None)
+    code, out, err = env.prj("profiles", "--write")
+    assert code == 3 and "tools: unexpected shape" in out + err and env.fake.writes == []
+
+
+def test_the_documented_shape_is_accepted_and_cached(env):
+    from prunejuice_shelley import state
+
+    assert env.run("--write")[0] == 0
+    assert state.load_tools(VM) == set(__import__("fake").TOOLS)

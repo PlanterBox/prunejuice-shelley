@@ -187,12 +187,21 @@ class Client:
         return data
 
     def tools(self) -> list[str]:
+        """`GET /api/tools` is exactly {"tools": [{"name", "summary", "default_on"}, ...]}; anything else is
+        refused, not guessed at."""
         data = self._json(self._send("GET", "/api/tools", retry=True)[1], "tools")
-        items = data.get("tools") if isinstance(data, dict) else data
-        if not isinstance(items, list):
-            raise ApiError("tools: unexpected response")
-        names = [i if isinstance(i, str) else i.get("name") if isinstance(i, dict) else None for i in items]
-        return [n for n in names if isinstance(n, str)]
+        items = data.get("tools") if isinstance(data, dict) and set(data) == {"tools"} else None
+        ok = isinstance(items, list) and all(
+            isinstance(i, dict)
+            and isinstance(i.get("name"), str)
+            and set(i) <= {"name", "summary", "default_on"}
+            and isinstance(i.get("summary", ""), str)
+            and isinstance(i.get("default_on", False), bool)
+            for i in items
+        )
+        if not ok:
+            raise ApiError('tools: unexpected shape; expected {"tools":[{"name","summary","default_on"}]}')
+        return [i["name"] for i in items]
 
     def default_template(self) -> str:
         # Shelley ignores a `profile` parameter: this is always the running binary's built-in template.

@@ -67,7 +67,7 @@ class Env:
         self.sleeps: list[float] = []
         self.signed: list = []
         self.sign_fails = False
-        self.mint_output = TOKEN + "\n"
+        self.mint_output = json.dumps({"token": TOKEN})
         self.add("reviewer")
 
     def put(self, rel, data):
@@ -128,7 +128,14 @@ class Env:
             self.keychain[words[5]] = words[7]
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         if argv[:3] == ["ssh", "exe.dev", "ssh-key"]:
-            assert argv[3:] == ["generate-api-key", f"--vm={VM}", "--ports=9999", "--label=prj"]
+            assert argv[3:] == [
+                "generate-api-key",
+                "--label=prj",
+                f"--vm={VM}",
+                "--ports=9999",
+                "--exp=30d",
+                "--json",
+            ]
             self.minted.append(VM)
             return subprocess.CompletedProcess(argv, 0, self.mint_output.encode(), b"")
         if argv[:4] == ["ssh-keygen", "-Y", "sign", "-f"]:
