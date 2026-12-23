@@ -256,7 +256,13 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             custom=p.custom,
         )
         desired = {**p.fields, "name": p.name, "system_prompt": prompt}
-        if why := _secret_problem(shell.scannable(desired)):  # BEFORE the dry run carries any of it
+        live_now = by_name.get(p.name)
+        # What a create would send is the desired fields over the settings inherited from Default: scan that
+        # whole body (and for an existing profile the desired fields) BEFORE the dry run carries any of it.
+        scanned = (
+            shell.full_body(shell.inherited(template_of(by_name)), desired) if live_now is None else desired
+        )
+        if why := _secret_problem(shell.scannable(scanned)):
             report.items.append(_invalid(vm, p, why))
             continue
         sent = len(api.encode({"template": prompt}))  # the serialized dry-run request
@@ -280,6 +286,10 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
         )
         _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), (base, build), opts)
         _absorb_upgrade(ctx, item, p, by_name.get(p.name), default, base, build)
+        if item.action == UPDATE and (
+            why := _secret_problem(shell.scannable(shell.full_body(by_name.get(p.name), item.desired)))
+        ):  # an update re-sends the live unmanaged fields too: refuse in the plan, not only at the write
+            item.action, item.reason, item.detail = INVALID, why, ""
         if item.action in (CREATE, MISSING, UPDATE):
             template = template_of(by_name)
             live = by_name.get(p.name)

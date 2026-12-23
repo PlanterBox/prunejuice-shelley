@@ -107,3 +107,62 @@ def test_a_secret_in_the_defaults_settings_is_not_copied_into_a_save(env):
     code, item = env.one("--write")
     assert item["action"] == "invalid" and "secret" in item["reason"] and env.fake.writes == []
     assert VM and profile_record
+
+
+# --- the PLAN scans what a create would send, inherited settings included -------------------------------------------
+
+SECRET = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5"
+
+
+def test_a_plan_refuses_a_create_whose_inherited_settings_hold_a_secret(env):
+    env.fake.profiles["Default"]["idle_compaction_prompt"] = SECRET
+    code, data = env.json()  # a PLAN: no --write
+    (item,) = data["vms"][0]["items"]
+    assert code == 1 and item["action"] == "invalid" and "profile-looks-secret" in item["reason"]
+    assert SECRET not in json.dumps(data) and "nothing was sent" in item["reason"]
+    assert env.fake.checks == [] and env.fake.writes == [], "not even the dry run carried it"
+    assert [b for m, p, b in env.fake.log if b is not None] == []
+    assert "dry_run" not in item and "body_bytes" not in item
+
+
+def test_the_text_plan_does_not_predict_a_create_it_would_refuse(env):
+    env.fake.profiles["Default"]["voice_prompt"] = SECRET
+    code, text = env.run()
+    assert "invalid (profile-looks-secret" in text
+    assert not [line for line in text.splitlines() if line.strip().startswith("create")]
+    assert SECRET not in text
+
+
+def test_the_scan_before_saving_still_stands(env):
+    """A secret that arrives after the plan (Default edited between the plan and the write) is still refused."""
+    gets = []
+
+    def poison(method, path, fake):
+        if (method, path) == ("GET", "/api/profiles"):
+            gets.append(1)
+            if len(gets) == 2:
+                fake.profiles["Default"]["voice_prompt"] = SECRET
+
+    env.fake.before.append(poison)
+    code, item = env.one("--write")
+    assert item["action"] == "invalid" and SECRET not in json.dumps(item)
+    assert [m for m, _, _ in env.fake.log if m in ("PUT", "DELETE")] == []
+    assert not [1 for m, p, _ in env.fake.log if (m, p) == ("POST", "/api/profiles")]
+
+
+def test_a_plan_refuses_an_update_that_would_resend_a_live_secret(env):
+    env.run("--write")
+    env.fake.ui_edit("reviewer", voice_prompt=SECRET)  # an unmanaged field a full replace would re-send
+    env.add("reviewer", SHELL, instructions="New prose.")
+    code, item = env.one()
+    assert (
+        item["action"] == "invalid"
+        and "profile-looks-secret" in item["reason"]
+        and SECRET not in json.dumps(item)
+    )
+
+
+def test_an_ok_profile_with_a_live_secret_in_an_unmanaged_field_is_not_made_invalid(env):
+    env.run("--write")
+    env.fake.ui_edit("reviewer", voice_prompt=SECRET)
+    assert env.one()[1]["action"] == "ok", "nothing would be sent, so nothing is refused"
