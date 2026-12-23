@@ -161,6 +161,7 @@ def run_profiles(ns, ctx) -> int:
     reports: list[plan.VmReport] = []
     error = ""
     code = 0
+    core.require()
     try:
         check_ref(ns)
         vms = team_vms(ctx, ns.vm)
@@ -226,6 +227,7 @@ def configure_status(sp) -> None:
 
 
 def run_status(ns, ctx) -> int:
+    core.require()
     try:
         check_ref(ns)
         result = status.build(ns, ctx, team_vms(ctx, ns.vm), open_client, token_mode)

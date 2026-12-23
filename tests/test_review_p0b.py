@@ -1,5 +1,6 @@
 """Second review: token mode from the effective config, scan before any request, transmission record, deps."""
 
+import functools
 import json
 import re
 
@@ -156,6 +157,7 @@ def test_ownership_is_recorded_with_the_views_deps_which_is_parsed_for_this_form
     calls = []
     real = core.ledger.record
 
+    @functools.wraps(real)  # keeps the real signature, which core.require() inspects
     def spy(ctx, **kw):
         calls.append(dict(kw))
         return real(ctx, **kw)

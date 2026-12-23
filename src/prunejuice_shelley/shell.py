@@ -216,6 +216,10 @@ def check(data: bytes, known_tools: set[str] | None = None) -> list[str]:
     shell, bad = parse(data)
     if shell is None:
         return bad
+    from . import core
+
+    if reasons := core.scan_secrets(list(walk(shell, keys=True))):  # before any diagnostic that names a key
+        return [f"profile-looks-secret: {len(reasons)} key or value looks like a secret ({reasons[0]})"]
     return problems(shell, known_tools if known_tools is not None else cached_tools(), bound=False)
 
 

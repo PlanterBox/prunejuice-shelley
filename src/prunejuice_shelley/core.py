@@ -51,13 +51,38 @@ def scan_secrets(values) -> list[str]:
     return out
 
 
-def _need() -> None:
+REQUIRED = "prunejuice d05ed53 or later required"
+
+
+def require() -> None:
+    """The FULL core API this plugin uses, checked before any credential, signature or request: the profile
+    API, `Format.strings`, `scan_secrets`, and a ledger whose `record` takes `managed_fields` and `deps`."""
+    import inspect
+
+    problems = []
     if not USING_CORE:
+        problems.append("no profile API")
+    else:
+        if "strings" not in getattr(Format, "__dataclass_fields__", {}):
+            problems.append("Format.strings")
+        if _decide is None or _profile_set is None or Observed is None:
+            problems.append("profile_set/decide/Observed")
+        if not callable(getattr(_plugins, "scan_secrets", None)):
+            problems.append("scan_secrets")
+        try:
+            have = set(inspect.signature(ledger.record).parameters)
+        except (TypeError, ValueError, AttributeError):
+            have = set()
+        problems += [f"ledger.record({n}=)" for n in ("managed_fields", "deps") if n not in have]
+    if problems:
         raise PrjError(
             "shelley-core-missing",
-            "this prunejuice has no profile API yet (ADR-040 phases A-B); upgrade prunejuice first",
+            f"{REQUIRED} (missing: {', '.join(problems)}; ADR-040 phases A-B and their review fixes)",
             exit=1,
         )
+
+
+_need = require
 
 
 def profile_set(ctx, format_name: str = FORMAT):

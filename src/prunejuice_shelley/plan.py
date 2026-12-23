@@ -383,7 +383,7 @@ def _absorb_upgrade(ctx, item: Item, p: Prepared, observed, default, base: str, 
     desired = {**item.desired, "system_prompt": prompt}
     if shell.managed_sha256(desired, set(desired)) != item.entry.managed_sha256:
         return
-    item.action, item.desired, item.check_bytes = OK, desired, len(api.encode({"template": prompt}))
+    item.action, item.desired = OK, desired  # check_bytes stays: what the dry run was actually sent
     item.desired_hash = item.entry.managed_sha256
     item.reason = f"Shelley {build['tag']}; recorded {marker['tag']}"
     item.change = ""
