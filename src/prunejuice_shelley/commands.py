@@ -23,6 +23,9 @@ SLEEP = None
 def listed_vms(ctx) -> list[str]:
     """The team's own `shelley.vms`: the team-level property only, never a project's or an effective value."""
     value = ctx.team_properties.get("shelley.vms")
+    # ADR-009: `prj prop set KEY ONE` stores a string, several values a list. Both mean the same thing here.
+    if isinstance(value, str):
+        value = [value]
     configured = [v for v in value if isinstance(v, str)] if isinstance(value, (list, tuple)) else []
     for vm in configured:
         if (problem := secrets.vm_problem(vm)) is not None:

@@ -74,3 +74,12 @@ def test_token_is_checked_against_the_teams_vms_not_the_projects(env):
     env.project_props = {"shelley.vms": [OTHER]}
     assert env.prj("token", OTHER, scope=("--project", "pa"))[0] == 2
     assert env.prj("token", VM, scope=("--project", "pa"))[0] == 0
+
+
+def test_a_single_vm_stored_as_a_string_is_that_one_vm(env):
+    """`prj prop set shelley.vms NAME` stores a string (ADR-009); it must mean that one VM, not none."""
+    env.vms = VM
+    code, out, err = env.prj("profiles", "--json")
+    assert [v["vm"] for v in json.loads(out)["vms"]] == [VM]
+    env.vms = OTHER
+    assert env.prj("profiles", "--vm", VM)[0] == 2
