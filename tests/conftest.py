@@ -142,7 +142,12 @@ class Env:
             self.signed.append((argv, input))
             if self.sign_fails:
                 return subprocess.CompletedProcess(argv, 255, b"", b"Couldn't load key")
-            return subprocess.CompletedProcess(argv, 0, SIGNATURE_ARMOR.encode(), b"")
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                SIGNATURE_ARMOR.encode(),
+                b"Signing data on standard input\nSigning file via ssh-agent\n",
+            )
         if argv[0] == "ssh":
             return self.fake.ssh(argv, input)
         pytest.fail(f"unexpected process: {argv}")

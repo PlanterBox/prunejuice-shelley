@@ -176,3 +176,87 @@ def test_a_public_key_check_is_all_the_property_asks():
     assert signing.key_problem("~/.ssh/prj.pub") is None
     assert signing.key_problem("~/.ssh/id_ed25519") and signing.key_problem("")
     assert secrets.MIN_TOKEN >= 20
+
+
+# --- the signing contract, point by point (verified offline by sudo: agent signing == private-key signing) ---------
+
+
+def test_a_only_stdout_is_the_signature_stderr_is_never_merged(signed):
+    """ssh-keygen prints "Signing data on standard input" to STDERR; it must not reach the token."""
+    token = signing.mint(VM, KEY)
+    assert token == EXPECTED and "Signing" not in token and "standard" not in token
+    # the proc layer captures the two streams separately (never stderr=STDOUT)
+    import inspect
+
+    from prunejuice_shelley import proc
+
+    source = inspect.getsource(proc._run)
+    assert "capture_output=True" in source and "STDOUT" not in source
+
+
+def test_a_stderr_text_that_looks_like_base64_still_changes_nothing(signed, monkeypatch):
+    import subprocess
+
+    from prunejuice_shelley import proc
+
+    def run(argv, **kw):
+        return subprocess.CompletedProcess(argv, 0, SIGNATURE_ARMOR_BYTES, b"QUJDREVGR0hJSktMTU5PUA==\n")
+
+    monkeypatch.setattr(proc, "RUN", run)
+    assert signing.mint(VM, KEY) == EXPECTED
+
+
+SIGNATURE_ARMOR_BYTES = (
+    "-----BEGIN SSH SIGNATURE-----\n" + "\n".join(SIG_LINES) + "\n-----END SSH SIGNATURE-----\n"
+).encode()
+
+
+def test_b_the_exact_compact_perms_bytes_are_signed_and_the_same_bytes_are_in_the_token(signed):
+    token = signing.mint(VM, KEY)
+    ((argv, stdin),) = signed.signed
+    assert stdin == PERMS and not stdin.endswith(b"\n") and b" " not in stdin
+    segment = token.split(".")[1]
+    assert base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)) == stdin, (
+        "the token carries what was signed"
+    )
+    assert "=" not in segment and "+" not in segment and "/" not in segment
+
+
+def test_c_the_armor_is_stripped_the_lines_joined_and_the_base64_made_url_safe(signed):
+    token = signing.mint(VM, KEY)
+    sig = token.split(".")[2]
+    assert "BEGIN" not in sig and "END" not in sig and "-----" not in sig and "\n" not in sig
+    joined = "".join(SIG_LINES)
+    assert "=" in joined and "+" in joined and "/" in joined, "the fixture exercises every mapping"
+    assert sig == joined.replace("=", "").replace("+", "-").replace("/", "_")
+    assert not set(sig) & set("=+/")
+
+
+def test_c_blank_lines_and_crlf_in_the_armor_do_not_change_the_signature(signed, monkeypatch):
+    import subprocess
+
+    from prunejuice_shelley import proc
+
+    noisy = (
+        "-----BEGIN SSH SIGNATURE-----\r\n"
+        + "\r\n\r\n".join(SIG_LINES)
+        + "\r\n-----END SSH SIGNATURE-----\r\n"
+    )
+    monkeypatch.setattr(
+        proc, "RUN", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, noisy.encode(), b"")
+    )
+    assert signing.mint(VM, KEY) == EXPECTED
+
+
+def test_d_the_namespace_is_v0_at_the_vm_exe_xyz_and_the_key_is_passed_with_dash_f(signed):
+    signing.mint(VM, KEY)
+    ((argv, _),) = signed.signed
+    assert argv == ["ssh-keygen", "-Y", "sign", "-f", KEY, "-n", f"v0@{VM}.exe.xyz"]
+    assert signing.namespace("zz-other") == "v0@zz-other.exe.xyz"
+    assert "-U" not in argv, "signing goes through the agent because the key is a .pub file"
+
+
+def test_the_signing_call_does_not_read_a_private_key_file(signed):
+    signing.mint(VM, KEY)
+    ((argv, _),) = signed.signed
+    assert argv[argv.index("-f") + 1] == KEY and KEY.endswith(".pub")
