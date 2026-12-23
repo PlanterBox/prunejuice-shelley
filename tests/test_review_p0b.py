@@ -53,6 +53,7 @@ class View:
     instructions = "Plain.\n"
     source_digest = "a" * 64
     variables = {"prop.x": "hidden"}
+    deps = "parsed"
 
     def __init__(self, shell_obj, secret_on_bind=True):
         self.name = "reviewer"
@@ -151,19 +152,19 @@ def test_a_profile_refused_by_the_scan_says_nothing_was_sent(env, monkeypatch):
 # --- 4. ledger deps and the local rename rule --------------------------------------------------------------------
 
 
-def test_ownership_is_recorded_with_deps_parsed_where_core_asks_for_it(env, monkeypatch):
+def test_ownership_is_recorded_with_the_views_deps_which_is_parsed_for_this_format(env, monkeypatch):
     calls = []
     real = core.ledger.record
 
     def spy(ctx, **kw):
         calls.append(dict(kw))
-        kw.pop("deps", None)
         return real(ctx, **kw)
 
     monkeypatch.setattr(core.ledger, "record", spy)
-    monkeypatch.setattr(core, "_accepts_deps", lambda: True)
     assert env.run("--write")[0] == 0
     assert calls and all(c.get("deps") == "parsed" for c in calls)
+    (path,) = env.ledger_files()
+    assert json.loads(path.read_text())["deps"] == "parsed"
 
 
 def test_the_local_rename_check_stands_even_if_core_stops_refusing(env, monkeypatch):

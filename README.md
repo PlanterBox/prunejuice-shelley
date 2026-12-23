@@ -14,8 +14,9 @@ runs the format's offline check on each shell.
 uv tool install --editable <prunejuice repo> --with-editable <this repo>
 ```
 
-Needs a prunejuice with the profile publisher API (ADR-040 phases A-B: `profile_set`, `decide`, the ledger,
-`profile_formats`). An older prunejuice loads the plugin but refuses `profiles` with `shelley-core-missing`.
+Needs a prunejuice with the profile publisher API at `d05ed53` or later (ADR-040 phases A-B and the review fixes:
+`profile_set` with `ProfileView.deps`, `decide`, `ledger.record(..., managed_fields, deps)`, `Format.strings`,
+`scan_secrets`). An older prunejuice loads the plugin but refuses `profiles` with `shelley-core-missing`.
 Development uses the `agent-profiles` worktree through a path source in `pyproject.toml`; switch it to the
 git source once that has merged. `uv.lock` is not tracked (it records a local path).
 
@@ -158,7 +159,7 @@ processes, and fails if an httpx client is built without a mock transport. Fixtu
 
 ## Developing
 
-The suite passes (343 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `7ab9d22`
+The suite passes (361 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `d05ed53`
 (ADR-040 phases A-B and the review fixes: `managed_fields`, `Format.strings`, `scan_secrets`), through the path source in `pyproject.toml`.
 Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
 

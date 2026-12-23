@@ -78,17 +78,18 @@ def entries(ctx, target: str) -> list:
     return [e for e in ledger.entries(ctx) if e.format == FORMAT and e.target == target]
 
 
-def _accepts_deps() -> bool:
-    import inspect
-
-    return ledger is not None and "deps" in inspect.signature(ledger.record).parameters
-
-
 def record(
-    ctx, *, target: str, profile: str, name: str, managed_sha256: str, managed_fields, source_digest: str
+    ctx,
+    *,
+    target: str,
+    profile: str,
+    name: str,
+    managed_sha256: str,
+    managed_fields,
+    source_digest: str,
+    deps: str,
 ) -> None:
     _need()
-    extra = {"deps": "parsed"} if _accepts_deps() else {}  # our Format supplies `strings`
     ledger.record(
         ctx,
         format=FORMAT,
@@ -98,7 +99,7 @@ def record(
         managed_sha256=managed_sha256,
         managed_fields=sorted(managed_fields),
         source_digest=source_digest,
-        **extra,
+        deps=deps,
     )
 
 

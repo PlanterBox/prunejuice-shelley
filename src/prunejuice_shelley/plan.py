@@ -49,6 +49,7 @@ class Prepared:
     problems: list[str] = field(default_factory=list)
     protected: bool = False  # the Shelley name is a built-in's
     variables: list = field(default_factory=list)
+    deps: str = "raw"  # core's ProfileView.deps
     overrides: set[str] = field(default_factory=set)  # tool names the shell mentions
 
 
@@ -67,6 +68,7 @@ class Item:
     desired: dict | None = field(default=None, repr=False)  # the fields prj sets (incl. name, system_prompt)
     desired_hash: str = field(default="", repr=False)
     src: str = field(default="", repr=False)
+    deps: str = field(default="raw", repr=False)
     observed_full: str | None = field(default=None, repr=False)  # canonical writable fields at plan time
     entry: object = field(default=None, repr=False)
     observed_hash: str | None = field(default=None, repr=False)  # live managed hash over the entry's fields
@@ -168,7 +170,8 @@ def _prepare(view) -> Prepared:
         return out
     out.instructions = view.instructions
     out.src = view.source_digest
-    out.variables = sorted(getattr(view, "variables", {}) or {})
+    out.variables = sorted(view.variables or {})
+    out.deps = view.deps
     out.overrides = set(out.fields.get("tool_overrides", {}))
     return out
 
@@ -271,6 +274,7 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
             "",
             check_bytes=sent,
             variables=p.variables,
+            deps=p.deps,
             desired=desired,
             desired_hash=shell.managed_sha256(desired, _keys(p)),
             src=p.src,
@@ -510,6 +514,7 @@ def _record(ctx, item: Item, observed: dict) -> None:
         managed_sha256=shell.managed_sha256(observed, keys),
         managed_fields=keys,
         source_digest=item.src,
+        deps=item.deps,
     )
 
 
