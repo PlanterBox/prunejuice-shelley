@@ -8,7 +8,6 @@ ledger entry. Ownership is core's `decide()` over the managed hash.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 
 from prunejuice.errors import PrjError
@@ -282,9 +281,12 @@ def plan_vm(ctx, vm: str, client: Client, prepared: list[Prepared], opts: Option
         _decide_item(ctx, item, p, by_name, markers, entries.get(p.profile), (base, build), opts)
         _absorb_upgrade(ctx, item, p, by_name.get(p.name), default, base, build)
         if item.action in (CREATE, MISSING, UPDATE):
-            item.body_bytes = len(
-                json.dumps(shell.full_body(by_name.get(p.name), item.desired), ensure_ascii=False).encode()
-            )
+            template = template_of(by_name)
+            live = by_name.get(p.name)
+            start = live if live is not None else shell.inherited(template)
+            item.body_bytes = len(api.encode(shell.full_body(start, item.desired)))
+            if live is None:  # a create: settings the shell does not set come from Default, unmanaged
+                item.detail = COPIED if template is not None else NO_DEFAULT
         report.items.append(item)
 
     for profile, entry in sorted(entries.items()):
@@ -441,6 +443,17 @@ def write_vm(ctx, client: Client, report: VmReport, opts: Options) -> None:
             item.action, item.reason, item.detail = ERROR, "api", str(exc)
 
 
+def template_of(by_name: dict) -> dict | None:
+    """The profile a create inherits settings from: the one called Default, else whichever is the default."""
+    if "Default" in by_name:
+        return by_name["Default"]
+    return next((p for p in by_name.values() if p.get("default")), None)
+
+
+COPIED = "other settings copied from Default"
+NO_DEFAULT = "no Default profile found: other settings start at Shelley's zero values"
+
+
 def _live_by_name(client: Client) -> dict[str, dict]:
     return {p["name"]: p for p in client.profiles()}
 
@@ -467,7 +480,10 @@ def _save(ctx, client: Client, item: Item) -> None:
     if item.action == ADOPT:
         _record(ctx, item, current)
         return
-    body = shell.full_body(current, item.desired)
+    # A create starts from the live Default's settings (not Shelley's zero values); they are not managed.
+    body = shell.full_body(
+        current if current is not None else shell.inherited(template_of(fresh)), item.desired
+    )
     if reasons := core.scan_secrets(shell.scannable(body)):
         item.action, item.reason = INVALID, f"profile-looks-secret: {len(reasons)} value(s) {reasons[0]}"
         item.detail = "nothing was sent"

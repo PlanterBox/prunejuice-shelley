@@ -205,6 +205,17 @@ def full_body(live: Mapping | None, fields: Mapping) -> dict:
     return body
 
 
+INHERIT_SKIP = ("name", "system_prompt")  # prj composes these; everything else a create may inherit
+
+
+def inherited(default: Mapping | None) -> dict:
+    """The writable settings a NEW profile starts from: the live Default's, except the name and the prompt.
+    (A POST that omits a field makes Shelley store its zero value: keep-warm and compaction would be off.)"""
+    if default is None:
+        return {}
+    return {k: default[k] for k in WRITABLE if k in default and k not in INHERIT_SKIP}
+
+
 def marker_of(live: Mapping) -> dict | None:
     prompt = live.get("system_prompt")
     match = MARKER_RE.search(prompt) if isinstance(prompt, str) else None

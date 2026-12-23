@@ -115,7 +115,19 @@ class FakeShelley:
         self.now = time.time
         self.signed_seen: list = []
         self.profiles: dict[str, dict] = {}
-        self.add(profile_record(name="Default", builtin=True, default=True, cache_keep_warm_minutes=20))
+        self.add(
+            profile_record(
+                name="Default",
+                builtin=True,
+                default=True,
+                cache_keep_warm_minutes=20,
+                compact_nudge_tokens=130000,
+                idle_compaction_minutes=8,
+                idle_compaction_prompt="Think of this as defragmenting: keep what you would regret losing.",
+                disable_notifications=True,
+                system_prompt="the Default's own prompt is never copied",
+            )
+        )
         self.add(profile_record(name="Assistant", builtin=True, cache_keep_warm_minutes=8))
         self.default_template = DEFAULT_TEMPLATE
         self.version = {

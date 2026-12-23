@@ -59,6 +59,14 @@ https|ssh` · `--json`. Flags must be spelled out in full.
    shell's fields overlaid, because PUT is a full replace); `GET` again and compare; only then record the
    ledger entry. A `POST` answered 409 is not retried: it is reported as `unowned-target`.
 
+### New profiles start from Default
+
+Shelley stores a zero value for every field a `POST` omits (keep-warm 0, no compaction). So a **create** builds its
+body from the live **Default** profile's writable settings (not its name or prompt, which prj composes) and
+overlays the shell; the plan says `other settings copied from Default`. Those inherited settings are not
+managed: they are not in the ledger's `managed_fields` or the hash, so tuning them in the Shelley UI is never a
+modification, exactly as on an update (which overlays the live object). Without a Default the plan says so.
+
 ### The composed prompt
 
 A shell with no `system_prompt` gets exactly: the marker, the live Default template with its trailing newlines
@@ -159,7 +167,7 @@ processes, and fails if an httpx client is built without a mock transport. Fixtu
 
 ## Developing
 
-The suite passes (402 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `59d38a7`
+The suite passes (414 tests, ruff clean) against prunejuice's `agent-profiles` branch at commit `59d38a7`
 (ADR-040 phases A-B and the review fixes: `managed_fields`, `Format.strings`, `scan_secrets`), through the path source in `pyproject.toml`.
 Re-run it against the commit you point that source at: `PRJ_STATE_DIR=$(mktemp -d) uv run pytest`.
 
